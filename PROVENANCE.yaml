@@ -1,0 +1,15 @@
+api_version: loop.exchange/repository-provenance/v1alpha1
+kind: RepositoryProvenance
+source:
+  repository: https://github.com/dark2momo/loop-exchange-protocol.git
+  commit: 5d70935e5dde6fabf4a2619d24ef97d86143f6b0
+  paths:
+    - pkg/provider/git.go
+    - pkg/provider/git_portable.go
+    - pkg/provider/git_test.go
+extraction:
+  method: git-filter-repo
+  retained_history: true
+notes:
+  - Package renamed from provider to gitprovider.
+  - Public constructor renamed from NewGitProvider to New.
