@@ -60,11 +60,28 @@ func (p Provider) Plan(_ context.Context, ref protocol.ResolvedRef) (providerapi
 	actions := []string{"restore immutable Git state", "materialize a Git worktree"}
 	switch ref.Distribution {
 	case "reference":
+		if !fullObjectID(ref.Revision) {
+			return providerapi.Plan{}, fmt.Errorf("git@v1 reference requires a full object ID")
+		}
+		if err := validatePortableGitLocator(ref.Source); err != nil {
+			return providerapi.Plan{}, fmt.Errorf("git@v1 reference locator: %w", err)
+		}
 		actions = []string{"fetch the locked Git revision from its reference locator", "validate Git tree policy before checkout", "materialize a detached Git worktree"}
 	case "embedded":
+		if !fullObjectID(ref.Revision) {
+			return providerapi.Plan{}, fmt.Errorf("git@v1 embedded content requires a full object ID")
+		}
 		actions = []string{"verify and restore the embedded Git bundle", "validate Git tree policy before checkout", "materialize a detached Git worktree"}
 	case "mirrored":
+		if !fullObjectID(ref.Revision) {
+			return providerapi.Plan{}, fmt.Errorf("git@v1 mirrored content requires a full object ID")
+		}
+		if err := validatePortableGitLocator(ref.Source); err != nil {
+			return providerapi.Plan{}, fmt.Errorf("git@v1 mirrored locator: %w", err)
+		}
 		actions = []string{"try the locked Git reference", "fall back to the verified embedded Git bundle if the reference is unavailable", "validate Git tree policy before checkout", "materialize a detached Git worktree"}
+	default:
+		return providerapi.Plan{}, fmt.Errorf("git@v1 does not support distribution %q", ref.Distribution)
 	}
 	if lfsPointerMode(ref.Config) {
 		actions = append(actions, "materialize tracked Git LFS pointer blobs without executing LFS filters")

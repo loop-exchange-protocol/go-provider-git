@@ -16,7 +16,7 @@ publisher/
 
 ## 运行
 
-前置条件：Bash、Git、Go 1.22+、tar，以及访问 GitHub 的网络。首次运行会在 `${XDG_CACHE_HOME:-$HOME/.cache}/lxp-spring-ai-mcp` 创建四个完整 Git mirror；Spring AI 仓库及 mirrored Artifact 体积较大，运行时间和磁盘占用取决于网络与 Git 历史大小。
+前置条件：Bash、Git、Go 1.22+、tar、相邻的 `go-sdk` repository，以及访问 GitHub 的网络。首次运行会在 `${XDG_CACHE_HOME:-$HOME/.cache}/lxp-spring-ai-mcp` 创建四个完整 Git mirror；Spring AI 仓库及 mirrored Artifact 体积较大，运行时间和磁盘占用取决于网络与 Git 历史大小。
 
 ```bash
 ./harness/spring-ai-mcp/run.sh
@@ -26,7 +26,8 @@ publisher/
 
 - `LXP_HARNESS_CACHE`：上游 Git mirror cache；
 - `LXP_HARNESS_ROOT`：本次运行输出目录；
-- `LXP_HARNESS_PORT`：临时 Git daemon 端口，默认 `19418`。
+- `LXP_HARNESS_PORT`：临时 Git daemon 端口，默认 `19418`；
+- `LXP_GO_SDK_ROOT`：`go-sdk` repository 路径，默认相邻的 `../go-sdk`。
 
 Harness 会依次验证：
 
@@ -40,8 +41,8 @@ Harness 会依次验证：
 
 ## 边界
 
-这是通过 Go Engine API 运行的实验 distribution Harness，不是 Production `lxp` CLI。Production Profile 仍然是 embedded-only。
+这是 Production `lxp` CLI 的真实 distribution Harness。它构建公开 CLI，并只通过 `lxp init/add/export/import` 完成旅程，不使用测试专用入口。
 
-Spring AI 使用 Git LFS。实验 `reference`/`mirrored` 将 `config.lfs_mode: pointer` 写入 Component，并在恢复时禁用 LFS filter，只物化 Git tree 中受追踪的 LFS pointer blob。外部 LFS object 不进入 Artifact，也不属于 mirrored fallback；Production embedded 仍拒绝任何 clean/smudge filter。
+Spring AI 使用 Git LFS。`reference`/`mirrored` 将 `config.lfs_mode: pointer` 写入 Component，并在恢复时禁用 LFS filter，只物化 Git tree 中受追踪的 LFS pointer blob。外部 LFS object 不进入 Artifact，也不属于 mirrored fallback；embedded 仍拒绝任何 clean/smudge filter。
 
 `v1alpha1` 不承诺兼容性，只面向可信 Artifact、可信 locator 和可信本地 Provider。临时 `git://127.0.0.1` locator 只用于可控地证明 reference outage 与 mirrored fallback，不是 Registry 或发布地址。

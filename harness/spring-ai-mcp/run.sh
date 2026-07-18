@@ -3,6 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd)
+SDK_ROOT=${LXP_GO_SDK_ROOT:-"$REPO_ROOT/../go-sdk"}
 LOCK_FILE="$SCRIPT_DIR/repositories.lock"
 CACHE_ROOT=${LXP_HARNESS_CACHE:-"${XDG_CACHE_HOME:-$HOME/.cache}/lxp-spring-ai-mcp"}
 RUN_ROOT=${LXP_HARNESS_ROOT:-$(mktemp -d "${TMPDIR:-/tmp}/lxp-spring-ai-mcp.XXXXXX")}
@@ -13,7 +14,7 @@ ARTIFACTS="$RUN_ROOT/artifacts"
 REFERENCE_IMPORT="$RUN_ROOT/reference-online"
 REFERENCE_OFFLINE="$RUN_ROOT/reference-offline"
 MIRRORED_IMPORT="$RUN_ROOT/mirrored-offline"
-HARNESS_BIN="$RUN_ROOT/bin/lxp-git-harness"
+LXP_BIN="$RUN_ROOT/bin/lxp"
 DAEMON_PID=""
 
 cleanup() {
@@ -31,7 +32,12 @@ for command in git go tar; do
   }
 done
 
-mkdir -p "$CACHE_ROOT" "$REMOTES" "$WORKSPACE" "$ARTIFACTS" "$(dirname -- "$HARNESS_BIN")"
+[[ -f "$SDK_ROOT/cmd/lxp/go.mod" ]] || {
+  echo "Go SDK repository not found at $SDK_ROOT; set LXP_GO_SDK_ROOT" >&2
+  exit 1
+}
+
+mkdir -p "$CACHE_ROOT" "$REMOTES" "$WORKSPACE" "$ARTIFACTS" "$(dirname -- "$LXP_BIN")"
 
 while IFS='|' read -r name upstream revision component_path; do
   [[ -z "$name" || "$name" == \#* ]] && continue
@@ -76,18 +82,17 @@ while IFS='|' read -r name upstream revision component_path; do
     echo "$name resolved to $actual, expected $revision" >&2
     exit 1
   }
-  component_args+=(--component "$component_path")
+  component_args+=("$component_path")
 done < "$LOCK_FILE"
 
-(cd "$REPO_ROOT" && go build -o "$HARNESS_BIN" ./cmd/lxp-git-harness)
+(cd "$SDK_ROOT/cmd/lxp" && go build -o "$LXP_BIN" .)
+"$LXP_BIN" init "$WORKSPACE"
+(cd "$WORKSPACE" && "$LXP_BIN" add "${component_args[@]}")
 
 REFERENCE_ARTIFACT="$ARTIFACTS/reference.lxpz"
 MIRRORED_ARTIFACT="$ARTIFACTS/mirrored.lxpz"
-"$HARNESS_BIN" capture \
-  --workspace "$WORKSPACE" \
-  "${component_args[@]}" \
-  --reference-out "$REFERENCE_ARTIFACT" \
-  --mirrored-out "$MIRRORED_ARTIFACT"
+(cd "$WORKSPACE" && "$LXP_BIN" export --distribution reference "$REFERENCE_ARTIFACT")
+(cd "$WORKSPACE" && "$LXP_BIN" export --distribution mirrored "$MIRRORED_ARTIFACT")
 
 if tar -tzf "$REFERENCE_ARTIFACT" | grep '^objects/sha256/' >/dev/null; then
   echo "reference Artifact unexpectedly contains payload objects" >&2
@@ -98,14 +103,14 @@ tar -tzf "$MIRRORED_ARTIFACT" | grep '^objects/sha256/' >/dev/null || {
   exit 1
 }
 
-"$HARNESS_BIN" import --artifact "$REFERENCE_ARTIFACT" --workdir "$REFERENCE_IMPORT"
+"$LXP_BIN" import "$REFERENCE_ARTIFACT" "$REFERENCE_IMPORT"
 
 kill "$DAEMON_PID"
 wait "$DAEMON_PID" 2>/dev/null || true
 DAEMON_PID=""
 rm -rf "$WORKSPACE" "$REMOTES"
 
-if "$HARNESS_BIN" import --artifact "$REFERENCE_ARTIFACT" --workdir "$REFERENCE_OFFLINE"; then
+if "$LXP_BIN" import "$REFERENCE_ARTIFACT" "$REFERENCE_OFFLINE"; then
   echo "reference import unexpectedly succeeded after its remote was removed" >&2
   exit 1
 fi
@@ -114,7 +119,7 @@ fi
   exit 1
 }
 
-"$HARNESS_BIN" import --artifact "$MIRRORED_ARTIFACT" --workdir "$MIRRORED_IMPORT"
+"$LXP_BIN" import "$MIRRORED_ARTIFACT" "$MIRRORED_IMPORT"
 
 while IFS='|' read -r name upstream revision component_path; do
   [[ -z "$name" || "$name" == \#* ]] && continue

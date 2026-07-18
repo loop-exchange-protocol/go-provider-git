@@ -46,6 +46,30 @@ func TestResolveRefreshesMutableBranchToImmutableRevision(t *testing.T) {
 	}
 }
 
+func TestPlanValidatesDistributionDescriptors(t *testing.T) {
+	p := New(t.TempDir())
+	revision := strings.Repeat("a", 40)
+	for _, ref := range []protocol.ResolvedRef{
+		{Distribution: "reference", Source: "https://example.invalid/repo.git", Revision: revision},
+		{Distribution: "embedded", Revision: revision},
+		{Distribution: "mirrored", Source: "ssh://git@example.invalid/repo.git", Revision: revision},
+	} {
+		plan, err := p.Plan(context.Background(), ref)
+		if err != nil || len(plan.Actions) == 0 {
+			t.Fatalf("plan %s = %#v, %v", ref.Distribution, plan, err)
+		}
+	}
+	for _, ref := range []protocol.ResolvedRef{
+		{Distribution: "reference", Source: "/local/repo", Revision: revision},
+		{Distribution: "mirrored", Source: "https://example.invalid/repo.git", Revision: "main"},
+		{Distribution: "unknown", Revision: revision},
+	} {
+		if _, err := p.Plan(context.Background(), ref); err == nil {
+			t.Fatalf("invalid %s plan unexpectedly succeeded", ref.Distribution)
+		}
+	}
+}
+
 func TestGitProviderExportsAndRestoresReferenceAndMirrored(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
