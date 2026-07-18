@@ -1,0 +1,5 @@
+# name|upstream|revision|workspace path
+spring-ai-examples|https://github.com/spring-projects/spring-ai-examples.git|74164123ba2d13cba7ae185a460b133914106b69|projects/spring-ai-examples
+spring-ai|https://github.com/spring-projects/spring-ai.git|fb51ef2b49c2e2b1d652ee4acbade69b225e5d1a|upstream/spring-ai
+mcp-java-sdk|https://github.com/modelcontextprotocol/java-sdk.git|fd004989b9484c9b81be6b03463396797b354804|upstream/mcp-java-sdk
+spring-testing-skills|https://github.com/spring-ai-community/spring-testing-skills.git|7e7b33174e8b4cf7d756b73d76ec4ebd3f82568c|skills/spring-testing-skills

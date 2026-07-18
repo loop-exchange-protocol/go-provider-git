@@ -57,7 +57,19 @@ func (p Provider) Match(_ context.Context, path string) (int, error) {
 }
 
 func (p Provider) Plan(_ context.Context, ref protocol.ResolvedRef) (providerapi.Plan, error) {
-	return providerapi.Plan{Actions: []string{"restore immutable Git state", "materialize a Git worktree"}, Requirements: ref.Requires}, nil
+	actions := []string{"restore immutable Git state", "materialize a Git worktree"}
+	switch ref.Distribution {
+	case "reference":
+		actions = []string{"fetch the locked Git revision from its reference locator", "validate Git tree policy before checkout", "materialize a detached Git worktree"}
+	case "embedded":
+		actions = []string{"verify and restore the embedded Git bundle", "validate Git tree policy before checkout", "materialize a detached Git worktree"}
+	case "mirrored":
+		actions = []string{"try the locked Git reference", "fall back to the verified embedded Git bundle if the reference is unavailable", "validate Git tree policy before checkout", "materialize a detached Git worktree"}
+	}
+	if lfsPointerMode(ref.Config) {
+		actions = append(actions, "materialize tracked Git LFS pointer blobs without executing LFS filters")
+	}
+	return providerapi.Plan{Actions: actions, Requirements: ref.Requires}, nil
 }
 
 func (p Provider) Adopt(ctx context.Context, id, path, materialized string) (protocol.ResolvedRef, error) {
@@ -65,7 +77,22 @@ func (p Provider) Adopt(ctx context.Context, id, path, materialized string) (pro
 	if err != nil {
 		return protocol.ResolvedRef{}, err
 	}
-	return protocol.ResolvedRef{ID: id, Path: path, Provider: p.Name(), Contract: p.Contract(), Source: "session", Revision: strings.TrimSpace(revision), PoolPath: materialized, Materialized: materialized}, nil
+	source := ""
+	if remote, remoteErr := gitOutput(ctx, materialized, "remote", "get-url", "origin"); remoteErr == nil {
+		remote = strings.TrimSpace(remote)
+		if validatePortableGitLocator(remote) == nil {
+			source = remote
+		}
+	}
+	var config map[string]any
+	usesLFS, err := repositoryUsesLFS(ctx, materialized)
+	if err != nil {
+		return protocol.ResolvedRef{}, err
+	}
+	if usesLFS {
+		config = map[string]any{"lfs_mode": "pointer"}
+	}
+	return protocol.ResolvedRef{ID: id, Path: path, Provider: p.Name(), Contract: p.Contract(), Config: config, Source: source, Revision: strings.TrimSpace(revision), PoolPath: materialized, Materialized: materialized}, nil
 }
 
 func (p Provider) Add(ctx context.Context, ref protocol.ResolvedRef, paths []string) error {
@@ -103,7 +130,7 @@ func (p Provider) Status(ctx context.Context, ref protocol.ResolvedRef) ([]provi
 	return changes, nil
 }
 
-func (p Provider) Distributions() []string { return []string{"embedded"} }
+func (p Provider) Distributions() []string { return []string{"reference", "embedded", "mirrored"} }
 
 func (p Provider) Activate(context.Context, protocol.ResolvedRef) error { return nil }
 
@@ -114,6 +141,9 @@ func Resolve(ctx context.Context, root string, ref protocol.RefSpec) (protocol.R
 func (p Provider) Resolve(ctx context.Context, ref protocol.RefSpec) (protocol.ResolvedRef, error) {
 	if ref.Selector.URL == "" {
 		return protocol.ResolvedRef{}, fmt.Errorf("git ref %q missing selector.url", ref.ID)
+	}
+	if err := rejectEmbeddedGitCredentials(ref.Selector.URL); err != nil {
+		return protocol.ResolvedRef{}, fmt.Errorf("git ref %q: %w", ref.ID, err)
 	}
 	if ref.Selector.Subdir != "" {
 		return protocol.ResolvedRef{}, fmt.Errorf("git subdir selectors are not supported by the MVP; use a full repository ref")

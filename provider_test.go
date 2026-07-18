@@ -2,11 +2,16 @@ package gitprovider
 
 import (
 	"context"
+	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/loop-exchange-protocol/go-sdk/pkg/bundle"
 	"github.com/loop-exchange-protocol/go-sdk/pkg/protocol"
@@ -41,28 +46,74 @@ func TestResolveRefreshesMutableBranchToImmutableRevision(t *testing.T) {
 	}
 }
 
-func TestGitProviderExportsEmbeddedOnly(t *testing.T) {
+func TestGitProviderExportsAndRestoresReferenceAndMirrored(t *testing.T) {
 	ctx := context.Background()
-	repo := filepath.Join(t.TempDir(), "repo")
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
 	mustGit(t, "", "init", "-b", "main", repo)
 	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("fixture\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	commitAll(t, repo, "fixture")
-	revision := strings.TrimSpace(gitText(t, repo, "rev-parse", "HEAD"))
-	ref := protocol.ResolvedRef{ID: "source", Path: "source", Provider: "git", Source: "https://example.invalid/repo.git", Revision: revision, PoolPath: repo, Materialized: repo}
-	stage := t.TempDir()
-	component, err := New(t.TempDir()).ExportComponent(ctx, ref, "embedded", bundle.Store{Root: stage})
+	remote, stop := serveGitRepository(t, repo)
+	mustGit(t, repo, "remote", "add", "origin", remote)
+	p := New(filepath.Join(tmp, "pool"))
+	ref, err := p.Adopt(ctx, "source", "source", repo)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if component.Distribution != "embedded" || component.Embedded == nil {
-		t.Fatalf("unexpected component: %#v", component)
+	if ref.Source != remote {
+		t.Fatalf("adopted source = %q, want %q", ref.Source, remote)
 	}
-	for _, mode := range []string{"reference", "mirrored"} {
-		if _, err := New(t.TempDir()).ExportComponent(ctx, ref, mode, bundle.Store{Root: t.TempDir()}); err == nil {
-			t.Fatalf("export %s unexpectedly succeeded", mode)
-		}
+	store := bundle.Store{Root: filepath.Join(tmp, "artifact")}
+	reference, err := p.ExportComponent(ctx, ref, "reference", store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reference.Reference == nil || reference.Embedded != nil || reference.Reference.Locator != remote {
+		t.Fatalf("unexpected reference component: %#v", reference)
+	}
+	mirrored, err := p.ExportComponent(ctx, ref, "mirrored", store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mirrored.Reference == nil || mirrored.Embedded == nil || mirrored.Reference.Revision != mirrored.Embedded.Revision {
+		t.Fatalf("unexpected mirrored component: %#v", mirrored)
+	}
+	if len(mirrored.Embedded.Payloads) != 1 || mirrored.Embedded.Payloads["base"].MediaType != "application/vnd.git.bundle" {
+		t.Fatalf("unexpected mirrored payloads: %#v", mirrored.Embedded.Payloads)
+	}
+
+	referenceTarget := filepath.Join(tmp, "reference-restored")
+	if _, err := p.Restore(ctx, reference, store, providerapi.MaterializeTarget{Path: referenceTarget, Workdir: tmp}); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitText(t, referenceTarget, "remote", "get-url", "origin"); strings.TrimSpace(got) != remote {
+		t.Fatalf("reference origin = %q", got)
+	}
+
+	stop()
+	failedTarget := filepath.Join(tmp, "reference-unavailable")
+	if _, err := p.Restore(ctx, reference, store, providerapi.MaterializeTarget{Path: failedTarget, Workdir: tmp}); err == nil {
+		t.Fatal("unavailable reference unexpectedly restored")
+	}
+	if _, err := os.Stat(failedTarget); !os.IsNotExist(err) {
+		t.Fatalf("failed reference target was not cleaned: %v", err)
+	}
+	mirroredTarget := filepath.Join(tmp, "mirrored-restored")
+	restored, err := p.Restore(ctx, mirrored, store, providerapi.MaterializeTarget{Path: mirroredTarget, Workdir: tmp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.Source != remote || restored.Distribution != "mirrored" {
+		t.Fatalf("unexpected mirrored restored ref: %#v", restored)
+	}
+	content, err := os.ReadFile(filepath.Join(mirroredTarget, "README.md"))
+	if err != nil || string(content) != "fixture\n" {
+		t.Fatalf("mirrored fallback content = %q, %v", content, err)
+	}
+	if got := gitText(t, mirroredTarget, "remote", "get-url", "origin"); strings.TrimSpace(got) != remote {
+		t.Fatalf("mirrored fallback origin = %q", got)
 	}
 }
 
@@ -95,8 +146,135 @@ func TestAdoptDoesNotPersistCredentialedRemote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(ref.Source, "secret") || ref.Source != "session" {
+	if strings.Contains(ref.Source, "secret") || ref.Source != "" {
 		t.Fatalf("adopted source leaked remote credentials: %q", ref.Source)
+	}
+}
+
+func TestReferenceAndMirroredRejectSelectedIndexState(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	mustGit(t, "", "init", "-b", "main", repo)
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, repo, "base")
+	remote, _ := serveGitRepository(t, repo)
+	mustGit(t, repo, "remote", "add", "origin", remote)
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("selected\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repo, "add", "README.md")
+	ref, err := New(filepath.Join(tmp, "pool")).Adopt(ctx, "source", "source", repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, distribution := range []string{"reference", "mirrored"} {
+		if _, err := New(filepath.Join(tmp, "pool")).ExportComponent(ctx, ref, distribution, bundle.Store{Root: filepath.Join(tmp, distribution)}); err == nil {
+			t.Fatalf("%s export unexpectedly accepted staged state", distribution)
+		}
+	}
+}
+
+func TestReferenceAndMirroredPreserveDeclaredLFSPointersWithoutRunningFilters(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	mustGit(t, "", "init", "-b", "main", repo)
+	if err := os.WriteFile(filepath.Join(repo, ".gitattributes"), []byte("*.bin filter=lfs diff=lfs merge=lfs -text\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pointer := "version https://git-lfs.github.com/spec/v1\noid sha256:" + strings.Repeat("a", 64) + "\nsize 1\n"
+	if err := os.WriteFile(filepath.Join(repo, "model.bin"), []byte(pointer), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, repo, "lfs pointer")
+	remote, stop := serveGitRepository(t, repo)
+	mustGit(t, repo, "remote", "add", "origin", remote)
+	p := New(filepath.Join(tmp, "pool"))
+	ref, err := p.Adopt(ctx, "source", "source", repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !lfsPointerMode(ref.Config) {
+		t.Fatalf("LFS pointer mode was not declared: %#v", ref.Config)
+	}
+	if _, err := p.ExportComponent(ctx, ref, "embedded", bundle.Store{Root: filepath.Join(tmp, "embedded")}); err == nil {
+		t.Fatal("Production embedded export unexpectedly accepted LFS")
+	}
+	store := bundle.Store{Root: filepath.Join(tmp, "artifact")}
+	reference, err := p.ExportComponent(ctx, ref, "reference", store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirrored, err := p.ExportComponent(ctx, ref, "mirrored", store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(tmp, "filter-executed")
+	t.Setenv("GIT_CONFIG_COUNT", "2")
+	t.Setenv("GIT_CONFIG_KEY_0", "filter.lfs.smudge")
+	t.Setenv("GIT_CONFIG_VALUE_0", "sh -c 'touch "+marker+"; cat'")
+	t.Setenv("GIT_CONFIG_KEY_1", "filter.lfs.required")
+	t.Setenv("GIT_CONFIG_VALUE_1", "true")
+	if _, err := p.Restore(ctx, reference, store, providerapi.MaterializeTarget{Path: filepath.Join(tmp, "reference-restored"), Workdir: tmp}); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	mirroredTarget := filepath.Join(tmp, "mirrored-restored")
+	if _, err := p.Restore(ctx, mirrored, store, providerapi.MaterializeTarget{Path: mirroredTarget, Workdir: tmp}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("LFS filter executed: %v", err)
+	}
+	content, err := os.ReadFile(filepath.Join(mirroredTarget, "model.bin"))
+	if err != nil || string(content) != pointer {
+		t.Fatalf("restored LFS pointer = %q, %v", content, err)
+	}
+}
+
+func TestReferenceAndMirroredRejectNonPointerLFSBlob(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	mustGit(t, "", "init", "-b", "main", repo)
+	if err := os.WriteFile(filepath.Join(repo, ".gitattributes"), []byte("*.bin filter=lfs diff=lfs merge=lfs -text\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "model.bin"), []byte("not an LFS pointer\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repo, "config", "filter.lfs.process", "")
+	mustGit(t, repo, "config", "filter.lfs.clean", "cat")
+	mustGit(t, repo, "config", "filter.lfs.smudge", "cat")
+	mustGit(t, repo, "config", "filter.lfs.required", "false")
+	commitAll(t, repo, "invalid lfs blob")
+	remote, _ := serveGitRepository(t, repo)
+	mustGit(t, repo, "remote", "add", "origin", remote)
+	p := New(filepath.Join(tmp, "pool"))
+	ref, err := p.Adopt(ctx, "source", "source", repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, distribution := range []string{"reference", "mirrored"} {
+		if _, err := p.ExportComponent(ctx, ref, distribution, bundle.Store{Root: filepath.Join(tmp, distribution)}); err == nil {
+			t.Fatalf("%s export unexpectedly accepted a non-pointer LFS blob", distribution)
+		}
+	}
+}
+
+func TestMirroredRestoreRejectsRevisionMismatch(t *testing.T) {
+	component := spec.Component{
+		ID: "source", Path: "source", Provider: "git", Contract: "v1", Distribution: "mirrored",
+		Reference: &spec.Reference{Locator: "https://example.invalid/repo.git", Revision: strings.Repeat("a", 40)},
+		Embedded: &spec.Embedded{Revision: strings.Repeat("b", 40), Payloads: map[string]spec.Payload{
+			"base": {MediaType: "application/vnd.git.bundle"},
+		}},
+	}
+	if _, err := New(t.TempDir()).Restore(context.Background(), component, bundle.Store{Root: t.TempDir()}, providerapi.MaterializeTarget{Path: filepath.Join(t.TempDir(), "target")}); err == nil {
+		t.Fatal("mismatched mirrored revisions unexpectedly restored")
 	}
 }
 
@@ -203,17 +381,17 @@ func TestEmbeddedRestoreSupportsSHA256Repository(t *testing.T) {
 	}
 }
 
-func TestRestoreRejectsReferenceDistribution(t *testing.T) {
+func TestRestoreRejectsCredentialedReferenceLocator(t *testing.T) {
 	component := spec.Component{
 		ID:           "source",
 		Path:         "source",
 		Provider:     "git",
 		Contract:     "v1",
 		Distribution: "reference",
-		Reference:    &spec.Reference{Locator: "https://example.invalid/repo.git", Revision: strings.Repeat("a", 40)},
+		Reference:    &spec.Reference{Locator: "https://user:secret@example.invalid/repo.git", Revision: strings.Repeat("a", 40)},
 	}
 	if _, err := New(t.TempDir()).Restore(context.Background(), component, bundle.Store{Root: t.TempDir()}, providerapi.MaterializeTarget{Path: filepath.Join(t.TempDir(), "target")}); err == nil {
-		t.Fatal("reference Artifact unexpectedly restored")
+		t.Fatal("credentialed reference locator unexpectedly restored")
 	}
 }
 
@@ -371,4 +549,51 @@ func gitText(t *testing.T, dir string, args ...string) string {
 		t.Fatal(err)
 	}
 	return string(out)
+}
+
+func serveGitRepository(t *testing.T, source string) (string, func()) {
+	t.Helper()
+	root := t.TempDir()
+	repository := filepath.Join(root, "repository.git")
+	mustGit(t, "", "clone", "--bare", source, repository)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", "daemon", "--reuseaddr", "--export-all", "--base-path="+root, "--listen=127.0.0.1", fmt.Sprintf("--port=%d", port), root)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	remote := fmt.Sprintf("git://127.0.0.1:%d/repository.git", port)
+	ready := false
+	for i := 0; i < 100; i++ {
+		probe := exec.Command("git", "ls-remote", remote)
+		if probeErr := probe.Run(); probeErr == nil {
+			ready = true
+			break
+		}
+		if cmd.ProcessState != nil && cmd.ProcessState.Exited() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !ready {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatal("git daemon did not become ready")
+	}
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_ = cmd.Wait()
+		})
+	}
+	t.Cleanup(stop)
+	return remote, stop
 }
