@@ -12,7 +12,7 @@ publisher/
 └── skills/spring-testing-skills/
 ```
 
-具体 URL、revision 与物化路径记录在 [`repositories.lock`](repositories.lock)。主项目、Spring AI 集成、MCP Java SDK 和测试 Skill pack 分别拥有独立 Git ownership，因此是四个 prefix-free LXP Component。
+具体 URL、revision 与物化路径记录在 [`repositories.lock`](repositories.lock)。主项目、Spring AI 集成、MCP Java SDK 和测试 Skill pack 分别拥有独立 Git ownership，因此是四个同级 LXP Component。
 
 ## 运行
 

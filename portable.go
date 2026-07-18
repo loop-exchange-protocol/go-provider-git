@@ -41,7 +41,7 @@ func (p Provider) referenceDescriptor(ctx context.Context, ref protocol.Resolved
 	if err != nil {
 		return spec.Reference{}, err
 	}
-	if err := validatePortableRepository(ctx, ref.Materialized, revision, lfsPointerMode(ref.Config)); err != nil {
+	if err := validatePortableRepository(ctx, ref.Materialized, revision, lfsPointerMode(ref.Config), ref.Children, true); err != nil {
 		return spec.Reference{}, err
 	}
 	revisionTree, err := gitOutput(ctx, ref.Materialized, "rev-parse", "--verify", revision+"^{tree}")
@@ -75,7 +75,7 @@ func (p Provider) exportEmbedded(ctx context.Context, ref protocol.ResolvedRef, 
 	if err != nil {
 		return portableGit{}, err
 	}
-	if err := validatePortableRepository(ctx, ref.Materialized, revision, allowLFSPointers); err != nil {
+	if err := validatePortableRepository(ctx, ref.Materialized, revision, allowLFSPointers, ref.Children, true); err != nil {
 		return portableGit{}, err
 	}
 
@@ -197,7 +197,7 @@ func (p Provider) Restore(ctx context.Context, component spec.Component, store b
 		if component.Reference == nil || component.Embedded != nil {
 			return protocol.ResolvedRef{}, fmt.Errorf("Git component %q has an invalid reference distribution", component.ID)
 		}
-		return p.importReference(ctx, component, *component.Reference, target.Path)
+		return p.importReference(ctx, component, *component.Reference, target.Path, target.Children)
 	case "embedded":
 		if component.Embedded == nil || component.Reference != nil {
 			return protocol.ResolvedRef{}, fmt.Errorf("Git component %q has an invalid embedded distribution", component.ID)
@@ -206,7 +206,7 @@ func (p Provider) Restore(ctx context.Context, component spec.Component, store b
 		if err != nil {
 			return protocol.ResolvedRef{}, err
 		}
-		return p.importPortable(ctx, component, portable, store, target.Path)
+		return p.importPortable(ctx, component, portable, store, target.Path, target.Children)
 	case "mirrored":
 		if component.Reference == nil || component.Embedded == nil {
 			return protocol.ResolvedRef{}, fmt.Errorf("Git component %q has an invalid mirrored distribution", component.ID)
@@ -218,14 +218,14 @@ func (p Provider) Restore(ctx context.Context, component spec.Component, store b
 		if err != nil {
 			return protocol.ResolvedRef{}, err
 		}
-		materialized, referenceErr := p.importReference(ctx, component, *component.Reference, target.Path)
+		materialized, referenceErr := p.importReference(ctx, component, *component.Reference, target.Path, target.Children)
 		if referenceErr == nil {
 			return materialized, nil
 		}
 		if err := os.RemoveAll(target.Path); err != nil {
 			return protocol.ResolvedRef{}, fmt.Errorf("clean failed mirrored reference restore: %w", err)
 		}
-		materialized, embeddedErr := p.importPortable(ctx, component, portable, store, target.Path)
+		materialized, embeddedErr := p.importPortable(ctx, component, portable, store, target.Path, target.Children)
 		if embeddedErr != nil {
 			return protocol.ResolvedRef{}, fmt.Errorf("mirrored reference restore failed: %v; embedded fallback failed: %w", referenceErr, embeddedErr)
 		}
@@ -373,7 +373,7 @@ func verifyReachableRevision(ctx context.Context, repository, locator, revision 
 	return fmt.Errorf("Git reference revision %s is not reachable from an advertised remote ref", revision)
 }
 
-func (p Provider) importReference(ctx context.Context, component spec.Component, reference spec.Reference, target string) (out protocol.ResolvedRef, err error) {
+func (p Provider) importReference(ctx context.Context, component spec.Component, reference spec.Reference, target string, children []protocol.ChildComponent) (out protocol.ResolvedRef, err error) {
 	if !fullObjectID(reference.Revision) {
 		return protocol.ResolvedRef{}, fmt.Errorf("Git component %q requires a full reference object ID", component.ID)
 	}
@@ -401,7 +401,7 @@ func (p Provider) importReference(ctx context.Context, component spec.Component,
 		return protocol.ResolvedRef{}, err
 	}
 	allowLFSPointers := lfsPointerMode(component.Config)
-	if err = validatePortableRepository(ctx, target, reference.Revision, allowLFSPointers); err != nil {
+	if err = validatePortableRepository(ctx, target, reference.Revision, allowLFSPointers, children, true); err != nil {
 		return protocol.ResolvedRef{}, err
 	}
 	if err = checkoutGit(ctx, target, reference.Revision, allowLFSPointers); err != nil {
@@ -417,7 +417,7 @@ func (p Provider) importReference(ctx context.Context, component spec.Component,
 	return protocol.ResolvedRef{ID: component.ID, Description: component.Description, Path: component.Path, Provider: "git", Contract: component.Contract, Distribution: component.Distribution, Config: component.Config, Source: reference.Locator, Revision: reference.Revision, PoolPath: target, Materialized: target, Metadata: component.Metadata, Requires: component.Requires}, nil
 }
 
-func (p Provider) importPortable(ctx context.Context, component spec.Component, in portableGit, store bundle.Store, target string) (protocol.ResolvedRef, error) {
+func (p Provider) importPortable(ctx context.Context, component spec.Component, in portableGit, store bundle.Store, target string, children []protocol.ChildComponent) (protocol.ResolvedRef, error) {
 	allowLFSPointers := component.Distribution == "mirrored" && lfsPointerMode(component.Config)
 	basePath, err := store.Path(in.Base.Digest)
 	if err != nil {
@@ -456,7 +456,7 @@ func (p Provider) importPortable(ctx context.Context, component spec.Component, 
 	if err := runGit(ctx, target, "read-tree", in.Reference.Revision); err != nil {
 		return protocol.ResolvedRef{}, err
 	}
-	if err := validatePortableRepository(ctx, target, in.Reference.Revision, allowLFSPointers); err != nil {
+	if err := validatePortableRepository(ctx, target, in.Reference.Revision, allowLFSPointers, children, in.State == nil); err != nil {
 		return protocol.ResolvedRef{}, err
 	}
 	if err := checkoutGit(ctx, target, in.Reference.Revision, allowLFSPointers); err != nil {
@@ -467,7 +467,7 @@ func (p Provider) importPortable(ctx context.Context, component spec.Component, 
 			return protocol.ResolvedRef{}, err
 		}
 	}
-	if err := validatePortableRepository(ctx, target, in.Reference.Revision, allowLFSPointers); err != nil {
+	if err := validatePortableRepository(ctx, target, in.Reference.Revision, allowLFSPointers, children, true); err != nil {
 		return protocol.ResolvedRef{}, err
 	}
 	return protocol.ResolvedRef{ID: component.ID, Description: component.Description, Path: component.Path, Provider: "git", Contract: component.Contract, Distribution: component.Distribution, Config: component.Config, Revision: in.Reference.Revision, PoolPath: target, Materialized: target, Metadata: component.Metadata, Requires: component.Requires}, nil
@@ -623,7 +623,7 @@ func validateGitLink(path, target string) error {
 	return nil
 }
 
-func validatePortableRepository(ctx context.Context, root, revision string, allowLFSPointers bool) error {
+func validatePortableRepository(ctx context.Context, root, revision string, allowLFSPointers bool, children []protocol.ChildComponent, enforceSelectedChildren bool) error {
 	shallow, err := gitOutput(ctx, root, "rev-parse", "--is-shallow-repository")
 	if err != nil {
 		return err
@@ -631,10 +631,10 @@ func validatePortableRepository(ctx context.Context, root, revision string, allo
 	if strings.TrimSpace(shallow) == "true" {
 		return fmt.Errorf("git@v1 exchange does not support shallow Git repositories")
 	}
-	if err := validateGitEntries(ctx, root, revision); err != nil {
+	if err := validateGitEntries(ctx, root, revision, children, false); err != nil {
 		return err
 	}
-	if err := validateGitEntries(ctx, root, "--index"); err != nil {
+	if err := validateGitEntries(ctx, root, "--index", children, enforceSelectedChildren); err != nil {
 		return err
 	}
 	paths, err := gitOutput(ctx, root, "ls-files", "-z")
@@ -644,6 +644,16 @@ func validatePortableRepository(ctx context.Context, root, revision string, allo
 	if paths == "" {
 		return nil
 	}
+	var ownedPaths []string
+	for _, path := range splitNUL(paths) {
+		if _, nested := nestedChildForPath(children, path); !nested {
+			ownedPaths = append(ownedPaths, path)
+		}
+	}
+	if len(ownedPaths) == 0 {
+		return nil
+	}
+	paths = strings.Join(ownedPaths, "\x00") + "\x00"
 	for _, check := range []struct {
 		args          []string
 		validateBlobs bool
@@ -706,7 +716,7 @@ func validateTrackedLFSPointer(ctx context.Context, root, path string) error {
 	return nil
 }
 
-func validateGitEntries(ctx context.Context, root, source string) error {
+func validateGitEntries(ctx context.Context, root, source string, children []protocol.ChildComponent, enforceSelectedChildren bool) error {
 	var output string
 	var err error
 	if source == "--index" {
@@ -731,10 +741,27 @@ func validateGitEntries(ctx context.Context, root, source string) error {
 		if source == "--index" {
 			object = fields[1]
 		}
+		if child, nested := nestedChildForPath(children, path); nested {
+			if path == child.Path && mode == "160000" {
+				if child.Provider != "git" || child.Contract != "v1" {
+					return fmt.Errorf("Git submodule %q requires a git@v1 child Component", path)
+				}
+				if source == "--index" && enforceSelectedChildren && child.Revision != object {
+					return fmt.Errorf("Git submodule %q selects revision %s but child Component %q exports %s", path, object, child.ID, child.Revision)
+				}
+				continue
+			}
+			return fmt.Errorf("Git path %q overlaps nested Component %q; the parent must leave the child subtree unowned", path, child.ID)
+		}
 		switch mode {
 		case "160000":
-			return fmt.Errorf("git@v1 exchange rejects Git submodule %q; use a recursive Git Provider contract", path)
+			return fmt.Errorf("Git submodule %q has no nested child Component; initialize and register it with lxp add", path)
 		case "120000":
+			for _, child := range children {
+				if strings.HasPrefix(child.Path, path+"/") {
+					return fmt.Errorf("nested Component %q crosses Git symlink %q", child.ID, path)
+				}
+			}
 			target, err := gitOutput(ctx, root, "cat-file", "blob", object)
 			if err != nil {
 				return err

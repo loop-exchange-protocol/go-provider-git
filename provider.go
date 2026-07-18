@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/loop-exchange-protocol/go-sdk/pkg/protocol"
@@ -22,9 +23,11 @@ type Provider struct {
 }
 
 var (
-	_ providerapi.Provider = Provider{}
-	_ providerapi.Adopter  = Provider{}
-	_ providerapi.Tracker  = Provider{}
+	_ providerapi.Provider         = Provider{}
+	_ providerapi.Adopter          = Provider{}
+	_ providerapi.Tracker          = Provider{}
+	_ providerapi.NestedDiscoverer = Provider{}
+	_ providerapi.BoundaryTracker  = Provider{}
 )
 
 // New creates a Git Provider whose immutable repository pool is stored below root.
@@ -86,6 +89,9 @@ func (p Provider) Plan(_ context.Context, ref protocol.ResolvedRef) (providerapi
 	if lfsPointerMode(ref.Config) {
 		actions = append(actions, "materialize tracked Git LFS pointer blobs without executing LFS filters")
 	}
+	if len(ref.Children) > 0 {
+		actions = append(actions, "validate nested child boundaries and leave their worktrees to the owning Providers")
+	}
 	return providerapi.Plan{Actions: actions, Requirements: ref.Requires}, nil
 }
 
@@ -120,6 +126,81 @@ func (p Provider) Add(ctx context.Context, ref protocol.ResolvedRef, paths []str
 	return runGit(ctx, ref.Materialized, args...)
 }
 
+func (p Provider) DiscoverChildren(ctx context.Context, ref protocol.ResolvedRef) ([]string, error) {
+	out, err := gitOutput(ctx, ref.Materialized, "ls-files", "--stage", "-z")
+	if err != nil {
+		return nil, err
+	}
+	var children []string
+	for _, entry := range splitNUL(out) {
+		meta, path, ok := strings.Cut(entry, "\t")
+		fields := strings.Fields(meta)
+		if !ok || len(fields) != 3 {
+			return nil, fmt.Errorf("Git returned an invalid index entry")
+		}
+		if fields[0] != "160000" {
+			continue
+		}
+		if fields[2] != "0" {
+			return nil, fmt.Errorf("Git submodule %q has an unresolved index stage", path)
+		}
+		if err := validateInitializedChildRoot(ref.Materialized, path); err != nil {
+			return nil, err
+		}
+		children = append(children, path)
+	}
+	sort.Strings(children)
+	return children, nil
+}
+
+func validateInitializedChildRoot(root, path string) error {
+	clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(path)))
+	if clean != path || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.Contains(path, "\\") {
+		return fmt.Errorf("Git submodule has unsafe path %q", path)
+	}
+	current := root
+	for _, part := range strings.Split(path, "/") {
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if err != nil {
+			return fmt.Errorf("Git submodule %q is not initialized; initialize it before lxp add", path)
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return fmt.Errorf("Git submodule %q does not have a safe directory root", path)
+		}
+	}
+	gitDir, err := os.Lstat(filepath.Join(current, ".git"))
+	if err != nil || gitDir.Mode()&os.ModeSymlink != 0 || (!gitDir.IsDir() && !gitDir.Mode().IsRegular()) {
+		return fmt.Errorf("Git submodule %q is not initialized; initialize it before lxp add", path)
+	}
+	return nil
+}
+
+func (p Provider) TrackChild(ctx context.Context, parent, child protocol.ResolvedRef) error {
+	if !strings.HasPrefix(child.Path, parent.Path+"/") {
+		return fmt.Errorf("child %q is outside parent %q", child.Path, parent.Path)
+	}
+	relative := strings.TrimPrefix(child.Path, parent.Path+"/")
+	entry, err := gitOutput(ctx, parent.Materialized, "ls-files", "--stage", "-z", "--", relative)
+	if err != nil {
+		return err
+	}
+	for _, item := range splitNUL(entry) {
+		meta, path, ok := strings.Cut(item, "\t")
+		fields := strings.Fields(meta)
+		if !ok || len(fields) != 3 {
+			return fmt.Errorf("Git returned an invalid index entry for child %q", relative)
+		}
+		if path == relative && fields[0] == "160000" {
+			if child.Provider != "git" || child.Contract != "v1" {
+				return fmt.Errorf("Git submodule %q requires a git@v1 child Component", relative)
+			}
+			return runGit(ctx, parent.Materialized, "add", "--", relative)
+		}
+	}
+	return nil
+}
+
 func (p Provider) Status(ctx context.Context, ref protocol.ResolvedRef) ([]providerapi.Change, error) {
 	out, err := gitOutput(ctx, ref.Materialized, "status", "--porcelain=v1", "-z", "--untracked-files=all")
 	if err != nil {
@@ -136,15 +217,52 @@ func (p Provider) Status(ctx context.Context, ref protocol.ResolvedRef) ([]provi
 			return nil, fmt.Errorf("Git returned malformed porcelain status")
 		}
 		code := entry[:2]
-		changes = append(changes, providerapi.Change{Code: code, Path: entry[3:]})
+		path := entry[3:]
 		if code[0] == 'R' || code[0] == 'C' || code[1] == 'R' || code[1] == 'C' {
 			i++
 			if i >= len(entries) || entries[i] == "" {
 				return nil, fmt.Errorf("Git returned malformed rename status")
 			}
 		}
+		if child, nested := nestedChildForPath(ref.Children, path); nested {
+			isBoundary, boundaryErr := p.isGitlinkBoundary(ctx, ref.Materialized, child.Path)
+			if boundaryErr != nil {
+				return nil, boundaryErr
+			}
+			if path != child.Path || !isBoundary {
+				continue
+			}
+		}
+		changes = append(changes, providerapi.Change{Code: code, Path: path})
 	}
 	return changes, nil
+}
+
+func nestedChildForPath(children []protocol.ChildComponent, path string) (protocol.ChildComponent, bool) {
+	for _, child := range children {
+		if path == child.Path || strings.HasPrefix(path, child.Path+"/") {
+			return child, true
+		}
+	}
+	return protocol.ChildComponent{}, false
+}
+
+func (p Provider) isGitlinkBoundary(ctx context.Context, root, path string) (bool, error) {
+	entry, err := gitOutput(ctx, root, "ls-files", "--stage", "-z", "--", path)
+	if err != nil {
+		return false, err
+	}
+	for _, item := range splitNUL(entry) {
+		meta, indexedPath, ok := strings.Cut(item, "\t")
+		fields := strings.Fields(meta)
+		if !ok || len(fields) != 3 {
+			return false, fmt.Errorf("Git returned an invalid index entry for child %q", path)
+		}
+		if indexedPath == path && fields[0] == "160000" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (p Provider) Distributions() []string { return []string{"reference", "embedded", "mirrored"} }

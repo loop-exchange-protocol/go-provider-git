@@ -2,7 +2,7 @@
 
 **English** | [中文主版本](README.md)
 
-This is the official Go implementation of the Loop Exchange Protocol `git@v1` Provider. It treats a Git repository as one opaque Component root and uses the Git index to select worktree changes for the next Artifact generation.
+This is the official Go implementation of the Loop Exchange Protocol `git@v1` Provider. Every Git repository is an independent Component whose index selects worktree changes for the next Artifact generation; initialized submodules are recursively registered as nested Git Components.
 
 ## Capabilities
 
@@ -10,16 +10,18 @@ This is the official Go implementation of the Loop Exchange Protocol `git@v1` Pr
 - Resolve a branch, tag, or commit to an immutable revision
 - Materialize content with a detached worktree
 - Route `lxp add` to the Git index and report native Git status
+- Discover initialized submodules from gitlinks; route child paths to the child index and synchronize the parent gitlink when selecting a child root
 - Fully support `reference`, `embedded`, and `mirrored` through the Production Profile and public CLI
 - Restore from a Git bundle limited to history reachable from the current `HEAD`, plus a staged patch, after the original remote is gone
 - Use a credential-free network locator and full commit ID for `reference`; try that reference first for `mirrored`, then restore an embedded fallback at the same revision
 - Require the index to match `HEAD` for `reference` and `mirrored`; commit staged selection or use embedded instead
 - Preserve Git index selection across Import instead of degrading it into unstaged changes
 - Validate the bundle, tree, index, and attributes before checkout, then remove the temporary Artifact remote
-- Reject shallow repositories, submodules/gitlinks, escaping symlinks, and every undeclared clean/smudge filter
+- Exchange child locators, revisions, and payloads independently; parent bundles contain no child objects, and Export strictly validates selected gitlinks against child locked revisions
+- Reject shallow repositories, uninitialized/unregistered submodules, gitlink-revision mismatch, cross-symlink nested roots, escaping symlinks, and every undeclared clean/smudge filter
 - Allow reference/mirrored to declare `lfs_mode: pointer`; restore materializes LFS pointer blobs without running LFS filters, and external LFS objects remain outside the fallback
 
-The Provider does not recursively interpret LXP markers inside its root and does not serialize local paths, extra branches/tags, or Git-untracked files as portable content. Artifacts remain trusted input; this implementation is not a sandbox for malicious repositories.
+The Provider does not recursively interpret arbitrary LXP markers inside its root. It interprets only native Git gitlinks and returns each child root to Core for registration. It does not serialize local paths, extra branches/tags, or Git-untracked files as portable content. Artifacts remain trusted input; this implementation is not a sandbox for malicious repositories.
 
 ## Usage
 
@@ -30,9 +32,11 @@ p := gitprovider.New("/var/lib/lxp")
 registry.Register(p)
 ```
 
-`New` returns a value implementing the Go SDK `Provider`, `Adopter`, and `Tracker` interfaces. The `git` executable is required at runtime.
+`New` returns a value implementing the Go SDK `Provider`, `Adopter`, `Tracker`, `NestedDiscoverer`, and `BoundaryTracker` interfaces. The `git` executable is required at runtime.
 
 See the [Spring AI + MCP Harness](harness/spring-ai-mcp/README.en.md) for a four-Component journey using the real Spring AI, MCP Java SDK, and Spring Testing Skills repositories. The Harness directly uses the public `lxp` CLI to test online reference restore, offline reference failure, and offline mirrored fallback.
+
+A separate CLI integration test uses parent, child, and grandchild Git remotes to cover recursive submodule reference, embedded, mirrored, offline fallback, a child commit, and staged parent-gitlink selection.
 
 ## Development
 

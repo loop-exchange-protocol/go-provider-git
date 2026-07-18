@@ -349,6 +349,93 @@ func TestEmbeddedRestoreSurvivesDeletedSource(t *testing.T) {
 	}
 }
 
+func TestEmbeddedNestedSubmoduleRestoresWithoutOriginalRepositories(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	childRepo := filepath.Join(tmp, "child")
+	mustGit(t, "", "init", "-b", "main", childRepo)
+	if err := os.WriteFile(filepath.Join(childRepo, "child.txt"), []byte("nested\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, childRepo, "child")
+
+	parentRepo := filepath.Join(tmp, "parent")
+	mustGit(t, "", "init", "-b", "main", parentRepo)
+	if err := os.WriteFile(filepath.Join(parentRepo, "README.md"), []byte("parent\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, parentRepo, "parent")
+	mustGit(t, parentRepo, "-c", "protocol.file.allow=always", "submodule", "add", childRepo, "deps/child")
+	commitAll(t, parentRepo, "submodule")
+
+	p := New(filepath.Join(tmp, "pool"))
+	parentRef, err := p.Adopt(ctx, "parent", "source", parentRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childPath := filepath.Join(parentRepo, "deps", "child")
+	childRef, err := p.Adopt(ctx, "child", "source/deps/child", childPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := bundle.Store{Root: filepath.Join(tmp, "artifact")}
+	childComponent, err := p.ExportComponent(ctx, childRef, "embedded", store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentRef.Children = []protocol.ChildComponent{{ID: childComponent.ID, Path: "deps/child", Provider: "git", Contract: "v1", Revision: childComponent.Embedded.Revision}}
+	parentComponent, err := p.ExportComponent(ctx, parentRef, "embedded", store)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.RemoveAll(parentRepo); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(childRepo); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(tmp, "restored")
+	children := parentRef.Children
+	if _, err := p.Restore(ctx, parentComponent, store, providerapi.MaterializeTarget{Path: target, Workdir: tmp, Children: children}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Restore(ctx, childComponent, store, providerapi.MaterializeTarget{Path: filepath.Join(target, "deps", "child"), Workdir: tmp}); err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(filepath.Join(target, "deps", "child", "child.txt"))
+	if err != nil || string(content) != "nested\n" {
+		t.Fatalf("restored nested content = %q, %v", content, err)
+	}
+	if status := strings.TrimSpace(gitText(t, target, "status", "--porcelain")); status != "" {
+		t.Fatalf("restored parent status = %q", status)
+	}
+}
+
+func TestSubmoduleRequiresRegisteredChildAtMatchingRevision(t *testing.T) {
+	ctx := context.Background()
+	repo := filepath.Join(t.TempDir(), "repo")
+	mustGit(t, "", "init", "-b", "main", repo)
+	if err := os.WriteFile(filepath.Join(repo, "base.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, repo, "base")
+	revision := strings.TrimSpace(gitText(t, repo, "rev-parse", "HEAD"))
+	mustGit(t, repo, "update-index", "--add", "--cacheinfo", "160000,"+revision+",vendor/module")
+	ref := protocol.ResolvedRef{ID: "source", Path: "source", Provider: "git", Contract: "v1", PoolPath: repo, Materialized: repo}
+	p := New(t.TempDir())
+	if _, err := p.DiscoverChildren(ctx, ref); err == nil || !strings.Contains(err.Error(), "not initialized") {
+		t.Fatalf("uninitialized submodule discovery error = %v", err)
+	}
+	if _, err := p.ExportComponent(ctx, ref, "embedded", bundle.Store{Root: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "no nested child Component") {
+		t.Fatalf("unregistered submodule error = %v", err)
+	}
+	ref.Children = []protocol.ChildComponent{{ID: "module", Path: "vendor/module", Provider: "git", Contract: "v1", Revision: strings.Repeat("b", 40)}}
+	if _, err := p.ExportComponent(ctx, ref, "embedded", bundle.Store{Root: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "exports") {
+		t.Fatalf("mismatched child revision error = %v", err)
+	}
+}
+
 func TestEmbeddedRestorePreservesSafeSymlink(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
@@ -486,7 +573,7 @@ func TestEmbeddedRejectsNonPortableGitFeatures(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{name: "submodule", setup: func(t *testing.T, repo string) {
+		{name: "unregistered-submodule", setup: func(t *testing.T, repo string) {
 			revision := strings.TrimSpace(gitText(t, repo, "rev-parse", "HEAD"))
 			mustGit(t, repo, "update-index", "--add", "--cacheinfo", "160000,"+revision+",vendor/module")
 		}},

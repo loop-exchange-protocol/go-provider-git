@@ -12,7 +12,7 @@ publisher/
 └── skills/spring-testing-skills/
 ```
 
-[`repositories.lock`](repositories.lock) records each URL, revision, and materialization path. The primary project, Spring AI integration, MCP Java SDK, and testing Skill pack have independent Git ownership and therefore form four prefix-free LXP Components.
+[`repositories.lock`](repositories.lock) records each URL, revision, and materialization path. The primary project, Spring AI integration, MCP Java SDK, and testing Skill pack have independent Git ownership and therefore form four sibling LXP Components.
 
 ## Run
 
