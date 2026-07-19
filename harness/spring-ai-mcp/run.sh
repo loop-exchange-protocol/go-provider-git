@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd)
-SDK_ROOT=${LXP_GO_SDK_ROOT:-"$REPO_ROOT/../go-sdk"}
+LXP_ROOT=${LXP_REPOSITORY_ROOT:-"$REPO_ROOT/../lxp"}
 LOCK_FILE="$SCRIPT_DIR/repositories.lock"
 CACHE_ROOT=${LXP_HARNESS_CACHE:-"${XDG_CACHE_HOME:-$HOME/.cache}/lxp-spring-ai-mcp"}
 RUN_ROOT=${LXP_HARNESS_ROOT:-$(mktemp -d "${TMPDIR:-/tmp}/lxp-spring-ai-mcp.XXXXXX")}
@@ -32,8 +32,8 @@ for command in git go tar; do
   }
 done
 
-[[ -f "$SDK_ROOT/cmd/lxp/go.mod" ]] || {
-  echo "Go SDK repository not found at $SDK_ROOT; set LXP_GO_SDK_ROOT" >&2
+[[ -f "$LXP_ROOT/cmd/lxp/go.mod" ]] || {
+  echo "lxp repository not found at $LXP_ROOT; set LXP_REPOSITORY_ROOT" >&2
   exit 1
 }
 
@@ -85,7 +85,7 @@ while IFS='|' read -r name upstream revision component_path; do
   component_args+=("$component_path")
 done < "$LOCK_FILE"
 
-(cd "$SDK_ROOT/cmd/lxp" && go build -o "$LXP_BIN" .)
+(cd "$LXP_ROOT/cmd/lxp" && go build -o "$LXP_BIN" .)
 "$LXP_BIN" init "$WORKSPACE"
 (cd "$WORKSPACE" && "$LXP_BIN" add "${component_args[@]}")
 
@@ -114,8 +114,13 @@ if "$LXP_BIN" import "$REFERENCE_ARTIFACT" "$REFERENCE_OFFLINE"; then
   echo "reference import unexpectedly succeeded after its remote was removed" >&2
   exit 1
 fi
-[[ ! -e "$REFERENCE_OFFLINE" ]] || {
-  echo "failed reference import did not clean its target" >&2
+RETRY_MANIFEST="$REFERENCE_OFFLINE/.lxp/sessions/work/manifest.yaml"
+[[ -f "$RETRY_MANIFEST" ]] || {
+  echo "failed reference import did not preserve retry state" >&2
+  exit 1
+}
+grep -q 'import_state: importing' "$RETRY_MANIFEST" || {
+  echo "failed reference import did not remain importing" >&2
   exit 1
 }
 

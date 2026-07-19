@@ -1,16 +1,16 @@
-# LXP Go Git Provider
+# LXP Git Provider
 
 **English** | [中文主版本](README.md)
 
-[![CI](https://github.com/loop-exchange-protocol/go-provider-git/actions/workflows/ci.yml/badge.svg)](https://github.com/loop-exchange-protocol/go-provider-git/actions/workflows/ci.yml)
+[![CI](https://github.com/loop-exchange-protocol/provider-git/actions/workflows/ci.yml/badge.svg)](https://github.com/loop-exchange-protocol/provider-git/actions/workflows/ci.yml)
 
-This is the official Go implementation of the Loop Exchange Protocol `git@v1` Provider. Every Git repository is an independent Component whose index selects worktree changes for the next Artifact generation; `lxp add` initializes missing submodules and recursively registers them as nested Git Components.
+This is the official implementation of the Loop Exchange Protocol global contract `loop.exchange:git:v1`, currently written in Go, with implementation-package coordinate `loop.exchange:provider-git:0.1.0-alpha.3`. Every Git repository is an independent Component whose index selects worktree changes for the next Artifact generation; `lxp add` initializes missing submodules and recursively registers them as nested Git Components.
 
 ## Capabilities
 
 - Match an existing repository through `.git` and adopt its repository root
-- Resolve a branch, tag, or commit to an immutable revision
-- Materialize content with a detached worktree
+- Lock the current `HEAD` to an immutable revision before Export
+- Use side-effect-free `Validate` for declarations, payloads, and child boundaries, then reconcile the target root through idempotent staged `Apply`
 - Route `lxp add` to the Git index and report native Git status
 - Discover submodules from gitlinks; initialize a missing worktree at its gitlink-locked revision; repair parent native config for an already restored child through idempotent `git submodule init` without fetching or checking out content; route child paths to the child index and synchronize the parent gitlink when selecting a child root
 - Fully support `reference`, `embedded`, and `mirrored` through the Production Profile and public CLI
@@ -30,13 +30,13 @@ The Provider does not recursively interpret arbitrary LXP markers inside its roo
 ## Usage
 
 ```go
-import gitprovider "github.com/loop-exchange-protocol/go-provider-git"
+import gitprovider "github.com/loop-exchange-protocol/provider-git"
 
 p := gitprovider.New("/var/lib/lxp")
 registry.Register(p)
 ```
 
-`New` returns a value implementing the Go SDK `Provider`, `Adopter`, `Tracker`, `NestedDiscoverer`, and `BoundaryTracker` interfaces. The `git` executable is required at runtime. Network authentication must already be available through a non-interactive credential helper or SSH agent; the Provider never opens a credential prompt.
+`New` returns a value implementing the `Provider`, `Adopter`, `Tracker`, `NestedDiscoverer`, and `BoundaryTracker` interfaces from the `lxp` reference implementation. The `git` executable is required at runtime. Network authentication must already be available through a non-interactive credential helper or SSH agent; the Provider never opens a credential prompt.
 
 See the [Spring AI + MCP Harness](harness/spring-ai-mcp/README.en.md) for a four-Component journey using the real Spring AI, MCP Java SDK, and Spring Testing Skills repositories. The Harness directly uses the public `lxp` CLI to test online reference restore, offline reference failure, and offline mirrored fallback.
 

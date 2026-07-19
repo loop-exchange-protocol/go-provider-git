@@ -16,7 +16,7 @@ publisher/
 
 ## 运行
 
-前置条件：Bash、Git、Go 1.22+、tar、相邻的 `go-sdk` repository，以及访问 GitHub 的网络。首次运行会在 `${XDG_CACHE_HOME:-$HOME/.cache}/lxp-spring-ai-mcp` 创建四个完整 Git mirror；Spring AI 仓库及 mirrored Artifact 体积较大，运行时间和磁盘占用取决于网络与 Git 历史大小。
+前置条件：Bash、Git、Go 1.22+、tar、相邻的 `lxp` repository，以及访问 GitHub 的网络。首次运行会在 `${XDG_CACHE_HOME:-$HOME/.cache}/lxp-spring-ai-mcp` 创建四个完整 Git mirror；Spring AI 仓库及 mirrored Artifact 体积较大，运行时间和磁盘占用取决于网络与 Git 历史大小。
 
 ```bash
 ./harness/spring-ai-mcp/run.sh
@@ -27,7 +27,7 @@ publisher/
 - `LXP_HARNESS_CACHE`：上游 Git mirror cache；
 - `LXP_HARNESS_ROOT`：本次运行输出目录；
 - `LXP_HARNESS_PORT`：临时 Git daemon 端口，默认 `19418`；
-- `LXP_GO_SDK_ROOT`：`go-sdk` repository 路径，默认相邻的 `../go-sdk`。
+- `LXP_REPOSITORY_ROOT`：`lxp` repository 路径，默认相邻的 `../lxp`。
 
 Harness 会依次验证：
 
@@ -35,7 +35,7 @@ Harness 会依次验证：
 2. 生成只有 locator + revision、没有 payload 的 `reference.lxpz`；
 3. 在 remote 在线时成功导入 reference；
 4. 生成同时包含相同 reference 与 embedded fallback 的 `mirrored.lxpz`；
-5. 删除 publisher 和 remote 后，reference 导入失败且清理目标；
+5. 删除 publisher 和 remote 后，reference 导入失败并保留 `importing` retry state；
 6. 在相同离线条件下，mirrored 从 Artifact payload 恢复四个 repository；
 7. 检查每个恢复仓库的 `HEAD` 与固定 revision 完全一致。
 

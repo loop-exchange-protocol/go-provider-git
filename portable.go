@@ -11,10 +11,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/loop-exchange-protocol/go-sdk/pkg/bundle"
-	"github.com/loop-exchange-protocol/go-sdk/pkg/protocol"
-	providerapi "github.com/loop-exchange-protocol/go-sdk/pkg/provider"
-	"github.com/loop-exchange-protocol/go-sdk/pkg/spec"
+	"github.com/loop-exchange-protocol/lxp/pkg/bundle"
+	"github.com/loop-exchange-protocol/lxp/pkg/protocol"
+	providerapi "github.com/loop-exchange-protocol/lxp/pkg/provider"
+	"github.com/loop-exchange-protocol/lxp/pkg/spec"
 )
 
 type portableGit struct {
@@ -26,7 +26,7 @@ type portableGit struct {
 const maxGitStatePatchSize = int64(256 << 20)
 
 func componentFor(ref protocol.ResolvedRef, distribution string) spec.Component {
-	return spec.Component{ID: ref.ID, Description: ref.Description, Path: ref.Path, Provider: "git", Contract: "v1", Config: ref.Config, Distribution: distribution, Requires: ref.Requires, Metadata: ref.Metadata}
+	return spec.Component{ID: ref.ID, Description: ref.Description, Path: ref.Path, Provider: GitContract, Config: ref.Config, Distribution: distribution, Requires: ref.Requires, Metadata: ref.Metadata}
 }
 
 func (p Provider) referenceDescriptor(ctx context.Context, ref protocol.ResolvedRef) (spec.Reference, error) {
@@ -36,7 +36,7 @@ func (p Provider) referenceDescriptor(ctx context.Context, ref protocol.Resolved
 	}
 	revision = strings.TrimSpace(revision)
 	if !fullObjectID(revision) {
-		return spec.Reference{}, fmt.Errorf("git@v1 reference requires a full object ID")
+		return spec.Reference{}, fmt.Errorf("%s reference requires a full object ID", GitContract.String())
 	}
 	indexTree, err := gitIndexTree(ctx, ref.Materialized)
 	if err != nil {
@@ -50,7 +50,7 @@ func (p Provider) referenceDescriptor(ctx context.Context, ref protocol.Resolved
 		return spec.Reference{}, err
 	}
 	if indexTree != strings.TrimSpace(revisionTree) {
-		return spec.Reference{}, fmt.Errorf("git@v1 reference and mirrored export require an index matching HEAD; commit selected changes or use embedded")
+		return spec.Reference{}, fmt.Errorf("%s reference and mirrored export require an index matching HEAD; commit selected changes or use embedded", GitContract.String())
 	}
 	locator, err := portableGitLocator(ref)
 	if err != nil {
@@ -188,11 +188,87 @@ func (p Provider) ExportComponent(ctx context.Context, ref protocol.ResolvedRef,
 		result.Embedded = &spec.Embedded{Revision: reference.Revision, Payloads: map[string]spec.Payload{"base": portable.Base}}
 		return result, nil
 	default:
-		return spec.Component{}, fmt.Errorf("git@v1 does not support distribution %q", mode)
+		return spec.Component{}, fmt.Errorf("%s does not support distribution %q", GitContract.String(), mode)
 	}
 }
 
-func (p Provider) Restore(ctx context.Context, component spec.Component, store bundle.Store, target providerapi.MaterializeTarget) (protocol.ResolvedRef, error) {
+func (p Provider) Validate(ctx context.Context, component spec.Component, store bundle.Store, target providerapi.ApplyTarget) error {
+	if component.Provider != GitContract {
+		return fmt.Errorf("Git Provider cannot satisfy contract %s", component.Provider.String())
+	}
+	for _, child := range target.Children {
+		if child.Provider != GitContract {
+			return fmt.Errorf("Git child %q requires contract %s", child.Path, GitContract.String())
+		}
+	}
+	switch component.Distribution {
+	case "reference":
+		if component.Reference == nil || component.Embedded != nil || !fullObjectID(component.Reference.Revision) {
+			return fmt.Errorf("Git component %q has an invalid reference distribution", component.ID)
+		}
+		if component.Reference.Subdir != "" {
+			return fmt.Errorf("Git component %q does not support reference subdir", component.ID)
+		}
+		return validatePortableGitLocator(component.Reference.Locator)
+	case "embedded":
+		portable, err := embeddedPortable(component, true)
+		if err != nil {
+			return err
+		}
+		return p.validateEmbedded(ctx, component, portable, store, target.Children)
+	case "mirrored":
+		if component.Reference == nil || component.Embedded == nil || component.Reference.Revision != component.Embedded.Revision {
+			return fmt.Errorf("Git component %q has an invalid mirrored distribution", component.ID)
+		}
+		if err := validatePortableGitLocator(component.Reference.Locator); err != nil {
+			return err
+		}
+		portable, err := embeddedPortable(component, false)
+		if err != nil {
+			return err
+		}
+		return p.validateEmbedded(ctx, component, portable, store, target.Children)
+	default:
+		return fmt.Errorf("%s does not support distribution %q", GitContract.String(), component.Distribution)
+	}
+}
+
+func (p Provider) validateEmbedded(ctx context.Context, component spec.Component, portable portableGit, store bundle.Store, children []protocol.ChildComponent) error {
+	validationRoot, err := os.MkdirTemp("", "lxp-git-validate-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(validationRoot)
+	_, err = p.importPortable(ctx, component, portable, store, filepath.Join(validationRoot, "repository"), children)
+	return err
+}
+
+func (p Provider) Apply(ctx context.Context, component spec.Component, store bundle.Store, target providerapi.ApplyTarget) (protocol.ResolvedRef, error) {
+	if err := os.MkdirAll(filepath.Dir(target.Path), 0o755); err != nil {
+		return protocol.ResolvedRef{}, err
+	}
+	stageRoot, err := os.MkdirTemp(filepath.Dir(target.Path), ".lxp-git-apply-")
+	if err != nil {
+		return protocol.ResolvedRef{}, err
+	}
+	defer os.RemoveAll(stageRoot)
+	stagedTarget := filepath.Join(stageRoot, "repository")
+	observed, err := p.applyFresh(ctx, component, store, providerapi.ApplyTarget{Workdir: target.Workdir, Path: stagedTarget, Children: target.Children})
+	if err != nil {
+		return protocol.ResolvedRef{}, err
+	}
+	if err := replaceTargetPreservingChildren(target.Path, stagedTarget, target.Children); err != nil {
+		return protocol.ResolvedRef{}, err
+	}
+	if err := initializeDeclaredSubmoduleConfigs(ctx, target.Path, target.Children); err != nil {
+		return protocol.ResolvedRef{}, err
+	}
+	observed.PoolPath = target.Path
+	observed.Materialized = target.Path
+	return observed, nil
+}
+
+func (p Provider) applyFresh(ctx context.Context, component spec.Component, store bundle.Store, target providerapi.ApplyTarget) (protocol.ResolvedRef, error) {
 	switch component.Distribution {
 	case "reference":
 		if component.Reference == nil || component.Embedded != nil {
@@ -219,6 +295,9 @@ func (p Provider) Restore(ctx context.Context, component spec.Component, store b
 		if err != nil {
 			return protocol.ResolvedRef{}, err
 		}
+		if err := p.validateEmbedded(ctx, component, portable, store, target.Children); err != nil {
+			return protocol.ResolvedRef{}, fmt.Errorf("validate mirrored fallback: %w", err)
+		}
 		materialized, referenceErr := p.importReference(ctx, component, *component.Reference, target.Path, target.Children)
 		if referenceErr == nil {
 			return materialized, nil
@@ -237,8 +316,68 @@ func (p Provider) Restore(ctx context.Context, component spec.Component, store b
 		materialized.Distribution = "mirrored"
 		return materialized, nil
 	default:
-		return protocol.ResolvedRef{}, fmt.Errorf("git@v1 does not support distribution %q", component.Distribution)
+		return protocol.ResolvedRef{}, fmt.Errorf("%s does not support distribution %q", GitContract.String(), component.Distribution)
 	}
+}
+
+func replaceTargetPreservingChildren(target, staged string, children []protocol.ChildComponent) error {
+	info, err := os.Lstat(target)
+	if os.IsNotExist(err) {
+		return os.Rename(staged, target)
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("Git target %q is not a safe directory", target)
+	}
+	type movedChild struct{ source, staged string }
+	var moved []movedChild
+	restore := func() {
+		for i := len(moved) - 1; i >= 0; i-- {
+			_ = os.MkdirAll(filepath.Dir(moved[i].source), 0o755)
+			_ = os.Rename(moved[i].staged, moved[i].source)
+		}
+	}
+	for _, child := range children {
+		source := filepath.Join(target, filepath.FromSlash(child.Path))
+		childInfo, err := os.Lstat(source)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			restore()
+			return err
+		}
+		if childInfo.Mode()&os.ModeSymlink != 0 || !childInfo.IsDir() {
+			restore()
+			return fmt.Errorf("Git child target %q is not a safe directory", child.Path)
+		}
+		destination := filepath.Join(staged, filepath.FromSlash(child.Path))
+		if err := os.RemoveAll(destination); err != nil {
+			restore()
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
+			restore()
+			return err
+		}
+		if err := os.Rename(source, destination); err != nil {
+			restore()
+			return err
+		}
+		moved = append(moved, movedChild{source: source, staged: destination})
+	}
+	if err := os.RemoveAll(target); err != nil {
+		restore()
+		return err
+	}
+	if err := os.Rename(staged, target); err != nil {
+		_ = os.MkdirAll(target, 0o755)
+		restore()
+		return err
+	}
+	return nil
 }
 
 func embeddedPortable(component spec.Component, allowState bool) (portableGit, error) {
@@ -424,7 +563,7 @@ func (p Provider) importReference(ctx context.Context, component spec.Component,
 	if err = initializeDeclaredSubmoduleConfigs(ctx, target, children); err != nil {
 		return protocol.ResolvedRef{}, err
 	}
-	return protocol.ResolvedRef{ID: component.ID, Description: component.Description, Path: component.Path, Provider: "git", Contract: component.Contract, Distribution: component.Distribution, Config: component.Config, Source: reference.Locator, Revision: reference.Revision, PoolPath: target, Materialized: target, Metadata: component.Metadata, Requires: component.Requires}, nil
+	return protocol.ResolvedRef{ID: component.ID, Description: component.Description, Path: component.Path, Provider: GitContract, Distribution: component.Distribution, Config: component.Config, Source: reference.Locator, Revision: reference.Revision, PoolPath: target, Materialized: target, Metadata: component.Metadata, Requires: component.Requires}, nil
 }
 
 func (p Provider) importPortable(ctx context.Context, component spec.Component, in portableGit, store bundle.Store, target string, children []protocol.ChildComponent) (protocol.ResolvedRef, error) {
@@ -483,7 +622,7 @@ func (p Provider) importPortable(ctx context.Context, component spec.Component, 
 	if err := initializeDeclaredSubmoduleConfigs(ctx, target, children); err != nil {
 		return protocol.ResolvedRef{}, err
 	}
-	return protocol.ResolvedRef{ID: component.ID, Description: component.Description, Path: component.Path, Provider: "git", Contract: component.Contract, Distribution: component.Distribution, Config: component.Config, Revision: in.Reference.Revision, PoolPath: target, Materialized: target, Metadata: component.Metadata, Requires: component.Requires}, nil
+	return protocol.ResolvedRef{ID: component.ID, Description: component.Description, Path: component.Path, Provider: GitContract, Distribution: component.Distribution, Config: component.Config, Revision: in.Reference.Revision, PoolPath: target, Materialized: target, Metadata: component.Metadata, Requires: component.Requires}, nil
 }
 
 func writeGitState(ctx context.Context, root, outPath string) (bool, error) {
@@ -706,7 +845,7 @@ func validatePortableRepository(ctx context.Context, root, revision string, allo
 		return err
 	}
 	if strings.TrimSpace(shallow) == "true" {
-		return fmt.Errorf("git@v1 exchange does not support shallow Git repositories")
+		return fmt.Errorf("%s exchange does not support shallow Git repositories", GitContract.String())
 	}
 	if err := validateGitEntries(ctx, root, revision, children, false); err != nil {
 		return err
@@ -749,7 +888,7 @@ func validatePortableRepository(ctx context.Context, root, revision string, allo
 		for i := 0; i < len(fields); i += 3 {
 			value := fields[i+2]
 			if value != "unspecified" && value != "unset" && !(allowLFSPointers && value == "lfs") {
-				return fmt.Errorf("git@v1 exchange rejects filtered Git path %q", fields[i])
+				return fmt.Errorf("%s exchange rejects filtered Git path %q", GitContract.String(), fields[i])
 			}
 			if check.validateBlobs && value == "lfs" {
 				if err := validateTrackedLFSPointer(ctx, root, fields[i]); err != nil {
@@ -820,8 +959,8 @@ func validateGitEntries(ctx context.Context, root, source string, children []pro
 		}
 		if child, nested := nestedChildForPath(children, path); nested {
 			if path == child.Path && mode == "160000" {
-				if child.Provider != "git" || child.Contract != "v1" {
-					return fmt.Errorf("Git submodule %q requires a git@v1 child Component", path)
+				if child.Provider != GitContract {
+					return fmt.Errorf("Git submodule %q requires a %s child Component", path, GitContract.String())
 				}
 				if source == "--index" && enforceSelectedChildren && child.Revision != object {
 					return fmt.Errorf("Git submodule %q selects revision %s but child Component %q exports %s", path, object, child.ID, child.Revision)

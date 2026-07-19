@@ -16,7 +16,7 @@ publisher/
 
 ## Run
 
-Prerequisites are Bash, Git, Go 1.22+, tar, an adjacent `go-sdk` repository, and network access to GitHub. The first run creates four complete Git mirrors below `${XDG_CACHE_HOME:-$HOME/.cache}/lxp-spring-ai-mcp`. The Spring AI repository and mirrored Artifact are large, so duration and disk use depend on network speed and Git history size.
+Prerequisites are Bash, Git, Go 1.22+, tar, an adjacent `lxp` repository, and network access to GitHub. The first run creates four complete Git mirrors below `${XDG_CACHE_HOME:-$HOME/.cache}/lxp-spring-ai-mcp`. The Spring AI repository and mirrored Artifact are large, so duration and disk use depend on network speed and Git history size.
 
 ```bash
 ./harness/spring-ai-mcp/run.sh
@@ -27,7 +27,7 @@ Environment variables:
 - `LXP_HARNESS_CACHE`: upstream Git mirror cache;
 - `LXP_HARNESS_ROOT`: output directory for this run;
 - `LXP_HARNESS_PORT`: temporary Git daemon port, default `19418`;
-- `LXP_GO_SDK_ROOT`: path to the `go-sdk` repository, defaulting to adjacent `../go-sdk`.
+- `LXP_REPOSITORY_ROOT`: path to the `lxp` repository, defaulting to adjacent `../lxp`.
 
 The Harness verifies this sequence:
 
@@ -35,7 +35,7 @@ The Harness verifies this sequence:
 2. create `reference.lxpz` with locators and revisions but no payload objects;
 3. import the reference Artifact while its remotes are online;
 4. create `mirrored.lxpz` with the same references and embedded fallbacks;
-5. remove the publisher and remotes, then verify reference import fails and cleans its target;
+5. remove the publisher and remotes, then verify reference import fails and preserves its `importing` retry state;
 6. under the same offline condition, restore all four repositories from the mirrored Artifact payloads;
 7. verify every restored `HEAD` exactly matches its locked revision.
 

@@ -2,7 +2,7 @@
 
 [English](AGENTS.en.md) | **中文**
 
-本仓库只实现 LXP `git@v1` Provider。协议 wire model 与 Provider 接口来自 `go-sdk`，不得在这里复制或分叉。
+本仓库只实现 LXP `loop.exchange:git:v1` Provider。协议 wire model 与 Provider 接口来自 `lxp`，不得在这里复制或分叉。
 
 修改行为时必须保持以下不变量：
 
@@ -13,6 +13,8 @@
 - 不执行 Artifact 携带的 Provider 代码，不记录 secret。
 - 所有 Git 子进程必须继承调用方 Context；调用方没有 deadline 时使用有限默认 timeout。禁用 terminal/askpass credential prompt，诊断输出必须有界。
 - Embedded staged patch 的 Export 与 Import 必须共享同一个 256 MiB 上限，Provider 不得生成自身无法恢复的 Artifact。
+- `Validate` 不得写 Component 内容；`Apply` 必须幂等、可重试，并且只清理或重建自己拥有的 root，不依赖 Core rollback。
+- `Contract()` 与 `Implementation()` 必须分别返回 `loop.exchange:git:v1` 和当前发布的精确 package 坐标，供 EngineConfig binding 核验。
 
 提交前运行：
 

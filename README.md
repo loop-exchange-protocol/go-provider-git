@@ -1,16 +1,16 @@
-# LXP Go Git Provider
+# LXP Git Provider
 
 [English](README.en.md) | **中文主版本**
 
-[![CI](https://github.com/loop-exchange-protocol/go-provider-git/actions/workflows/ci.yml/badge.svg)](https://github.com/loop-exchange-protocol/go-provider-git/actions/workflows/ci.yml)
+[![CI](https://github.com/loop-exchange-protocol/provider-git/actions/workflows/ci.yml/badge.svg)](https://github.com/loop-exchange-protocol/provider-git/actions/workflows/ci.yml)
 
-这是 Loop Exchange Protocol 的官方 Go `git@v1` Provider 实现。每个 Git 仓库是独立 Component，由 Git index 决定哪些工作区变更进入下一代 Artifact；`lxp add` 自动初始化缺失 submodule，并递归注册为嵌套 Git Component。
+这是 Loop Exchange Protocol 全局 contract `loop.exchange:git:v1` 的官方实现，当前使用 Go；其 implementation package 坐标为 `loop.exchange:provider-git:0.1.0-alpha.3`。每个 Git 仓库是独立 Component，由 Git index 决定哪些工作区变更进入下一代 Artifact；`lxp add` 自动初始化缺失 submodule，并递归注册为嵌套 Git Component。
 
 ## 能力
 
 - 通过 `.git` 匹配已有仓库，并采用整个仓库 root
-- 解析 branch、tag 或 commit 为不可变 revision
-- 使用 detached worktree 物化内容
+- Export 前把当前 `HEAD` 锁定为不可变 revision
+- `Validate` 在写入前检查声明、payload 与 child boundary；幂等 `Apply` 使用临时 staging 协调目标 root
 - 将 `lxp add` 路由为 Git index 操作，并报告原生 Git status
 - 从 gitlink 发现 submodule；缺失 worktree 自动按 gitlink 锁定 revision 初始化，已恢复 child 通过幂等 `git submodule init` 补齐父仓 native config，且不 fetch/checkout；child path 路由到 child index，选择 child root 时同步父 gitlink
 - Production Profile 与公开 CLI 完整支持 `reference`、`embedded` 与 `mirrored`
@@ -30,13 +30,13 @@ Provider 不递归解释仓库内的任意 LXP marker；只解释 Git 原生 git
 ## 使用
 
 ```go
-import gitprovider "github.com/loop-exchange-protocol/go-provider-git"
+import gitprovider "github.com/loop-exchange-protocol/provider-git"
 
 p := gitprovider.New("/var/lib/lxp")
 registry.Register(p)
 ```
 
-`New` 返回实现 Go SDK `Provider`、`Adopter`、`Tracker`、`NestedDiscoverer` 与 `BoundaryTracker` 接口的值。运行时需要 `git` 可执行文件。网络认证必须预先通过非交互 credential helper 或 SSH agent 提供；Provider 不会弹出 credential prompt。
+`New` 返回实现 `lxp` 参考实现中 `Provider`、`Adopter`、`Tracker`、`NestedDiscoverer` 与 `BoundaryTracker` 接口的值。运行时需要 `git` 可执行文件。网络认证必须预先通过非交互 credential helper 或 SSH agent 提供；Provider 不会弹出 credential prompt。
 
 真实 Spring AI、MCP Java SDK 与 Spring Testing Skills 的四 Component 旅程见 [Spring AI + MCP Harness](harness/spring-ai-mcp/README.md)。Harness 直接通过公开 `lxp` CLI 测试 reference 在线恢复、reference 离线失败和 mirrored 离线 fallback。
 

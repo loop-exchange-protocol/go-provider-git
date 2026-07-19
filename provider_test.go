@@ -13,62 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/loop-exchange-protocol/go-sdk/pkg/bundle"
-	"github.com/loop-exchange-protocol/go-sdk/pkg/protocol"
-	providerapi "github.com/loop-exchange-protocol/go-sdk/pkg/provider"
-	"github.com/loop-exchange-protocol/go-sdk/pkg/spec"
+	"github.com/loop-exchange-protocol/lxp/pkg/bundle"
+	"github.com/loop-exchange-protocol/lxp/pkg/protocol"
+	providerapi "github.com/loop-exchange-protocol/lxp/pkg/provider"
+	"github.com/loop-exchange-protocol/lxp/pkg/spec"
 )
-
-func TestResolveRefreshesMutableBranchToImmutableRevision(t *testing.T) {
-	tmp := t.TempDir()
-	source := filepath.Join(tmp, "source")
-	mustGit(t, "", "init", "-b", "main", source)
-	if err := os.WriteFile(filepath.Join(source, "file.txt"), []byte("one"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	commitAll(t, source, "one")
-	p := New(filepath.Join(tmp, "pool"))
-	selector := protocol.RefSpec{ID: "code", Path: "repositories/code", Provider: "git", Selector: protocol.RefSelector{URL: source, Ref: "main"}}
-	first, err := p.Resolve(context.Background(), selector)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(source, "file.txt"), []byte("two"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	commitAll(t, source, "two")
-	second, err := p.Resolve(context.Background(), selector)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first.Revision == second.Revision {
-		t.Fatalf("branch did not advance from %s", first.Revision)
-	}
-}
-
-func TestPlanValidatesDistributionDescriptors(t *testing.T) {
-	p := New(t.TempDir())
-	revision := strings.Repeat("a", 40)
-	for _, ref := range []protocol.ResolvedRef{
-		{Distribution: "reference", Source: "https://example.invalid/repo.git", Revision: revision},
-		{Distribution: "embedded", Revision: revision},
-		{Distribution: "mirrored", Source: "ssh://git@example.invalid/repo.git", Revision: revision},
-	} {
-		plan, err := p.Plan(context.Background(), ref)
-		if err != nil || len(plan.Actions) == 0 {
-			t.Fatalf("plan %s = %#v, %v", ref.Distribution, plan, err)
-		}
-	}
-	for _, ref := range []protocol.ResolvedRef{
-		{Distribution: "reference", Source: "/local/repo", Revision: revision},
-		{Distribution: "mirrored", Source: "https://example.invalid/repo.git", Revision: "main"},
-		{Distribution: "unknown", Revision: revision},
-	} {
-		if _, err := p.Plan(context.Background(), ref); err == nil {
-			t.Fatalf("invalid %s plan unexpectedly succeeded", ref.Distribution)
-		}
-	}
-}
 
 func TestGitProviderExportsAndRestoresReferenceAndMirrored(t *testing.T) {
 	ctx := context.Background()
@@ -109,23 +58,26 @@ func TestGitProviderExportsAndRestoresReferenceAndMirrored(t *testing.T) {
 	}
 
 	referenceTarget := filepath.Join(tmp, "reference-restored")
-	if _, err := p.Restore(ctx, reference, store, providerapi.MaterializeTarget{Path: referenceTarget, Workdir: tmp}); err != nil {
+	if _, err := p.Apply(ctx, reference, store, providerapi.ApplyTarget{Path: referenceTarget, Workdir: tmp}); err != nil {
 		t.Fatal(err)
 	}
 	if got := gitText(t, referenceTarget, "remote", "get-url", "origin"); strings.TrimSpace(got) != remote {
 		t.Fatalf("reference origin = %q", got)
 	}
+	if _, err := p.Apply(ctx, reference, store, providerapi.ApplyTarget{Path: referenceTarget, Workdir: tmp}); err != nil {
+		t.Fatalf("idempotent reference Apply: %v", err)
+	}
 
 	stop()
 	failedTarget := filepath.Join(tmp, "reference-unavailable")
-	if _, err := p.Restore(ctx, reference, store, providerapi.MaterializeTarget{Path: failedTarget, Workdir: tmp}); err == nil {
+	if _, err := p.Apply(ctx, reference, store, providerapi.ApplyTarget{Path: failedTarget, Workdir: tmp}); err == nil {
 		t.Fatal("unavailable reference unexpectedly restored")
 	}
 	if _, err := os.Stat(failedTarget); !os.IsNotExist(err) {
 		t.Fatalf("failed reference target was not cleaned: %v", err)
 	}
 	mirroredTarget := filepath.Join(tmp, "mirrored-restored")
-	restored, err := p.Restore(ctx, mirrored, store, providerapi.MaterializeTarget{Path: mirroredTarget, Workdir: tmp})
+	restored, err := p.Apply(ctx, mirrored, store, providerapi.ApplyTarget{Path: mirroredTarget, Workdir: tmp})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,12 +194,12 @@ func TestReferenceAndMirroredPreserveDeclaredLFSPointersWithoutRunningFilters(t 
 	t.Setenv("GIT_CONFIG_VALUE_0", "sh -c 'touch "+marker+"; cat'")
 	t.Setenv("GIT_CONFIG_KEY_1", "filter.lfs.required")
 	t.Setenv("GIT_CONFIG_VALUE_1", "true")
-	if _, err := p.Restore(ctx, reference, store, providerapi.MaterializeTarget{Path: filepath.Join(tmp, "reference-restored"), Workdir: tmp}); err != nil {
+	if _, err := p.Apply(ctx, reference, store, providerapi.ApplyTarget{Path: filepath.Join(tmp, "reference-restored"), Workdir: tmp}); err != nil {
 		t.Fatal(err)
 	}
 	stop()
 	mirroredTarget := filepath.Join(tmp, "mirrored-restored")
-	if _, err := p.Restore(ctx, mirrored, store, providerapi.MaterializeTarget{Path: mirroredTarget, Workdir: tmp}); err != nil {
+	if _, err := p.Apply(ctx, mirrored, store, providerapi.ApplyTarget{Path: mirroredTarget, Workdir: tmp}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -291,13 +243,13 @@ func TestReferenceAndMirroredRejectNonPointerLFSBlob(t *testing.T) {
 
 func TestMirroredRestoreRejectsRevisionMismatch(t *testing.T) {
 	component := spec.Component{
-		ID: "source", Path: "source", Provider: "git", Contract: "v1", Distribution: "mirrored",
+		ID: "source", Path: "source", Provider: GitContract, Distribution: "mirrored",
 		Reference: &spec.Reference{Locator: "https://example.invalid/repo.git", Revision: strings.Repeat("a", 40)},
 		Embedded: &spec.Embedded{Revision: strings.Repeat("b", 40), Payloads: map[string]spec.Payload{
 			"base": {MediaType: "application/vnd.git.bundle"},
 		}},
 	}
-	if _, err := New(t.TempDir()).Restore(context.Background(), component, bundle.Store{Root: t.TempDir()}, providerapi.MaterializeTarget{Path: filepath.Join(t.TempDir(), "target")}); err == nil {
+	if _, err := New(t.TempDir()).Apply(context.Background(), component, bundle.Store{Root: t.TempDir()}, providerapi.ApplyTarget{Path: filepath.Join(t.TempDir(), "target")}); err == nil {
 		t.Fatal("mismatched mirrored revisions unexpectedly restored")
 	}
 }
@@ -317,7 +269,7 @@ func TestEmbeddedRestoreSurvivesDeletedSource(t *testing.T) {
 	mustGit(t, repo, "add", "README.md")
 
 	revision := strings.TrimSpace(gitText(t, repo, "rev-parse", "HEAD"))
-	ref := protocol.ResolvedRef{ID: "source", Path: "source", Provider: "git", Contract: "v1", Source: repo, Revision: revision, PoolPath: repo, Materialized: repo}
+	ref := protocol.ResolvedRef{ID: "source", Path: "source", Provider: GitContract, Source: repo, Revision: revision, PoolPath: repo, Materialized: repo}
 	store := bundle.Store{Root: filepath.Join(tmp, "artifact")}
 	p := New(filepath.Join(tmp, "pool"))
 	component, err := p.ExportComponent(ctx, ref, "embedded", store)
@@ -328,7 +280,7 @@ func TestEmbeddedRestoreSurvivesDeletedSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := filepath.Join(tmp, "restored")
-	if _, err := p.Restore(ctx, component, store, providerapi.MaterializeTarget{Path: target, Workdir: tmp}); err != nil {
+	if _, err := p.Apply(ctx, component, store, providerapi.ApplyTarget{Path: target, Workdir: tmp}); err != nil {
 		t.Fatal(err)
 	}
 	content, err := os.ReadFile(filepath.Join(target, "README.md"))
@@ -346,6 +298,55 @@ func TestEmbeddedRestoreSurvivesDeletedSource(t *testing.T) {
 	}
 	if remotes := gitText(t, target, "remote"); remotes != "" {
 		t.Fatalf("restored repository retained temporary remote: %q", remotes)
+	}
+}
+
+func TestValidateEmbeddedPerformsFullRehearsal(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	mustGit(t, "", "init", "-b", "main", repo)
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, repo, "base")
+	store := bundle.Store{Root: filepath.Join(tmp, "artifact")}
+	p := New(filepath.Join(tmp, "pool"))
+	ref := protocol.ResolvedRef{ID: "source", Path: "source", Provider: GitContract, Source: repo, PoolPath: repo, Materialized: repo}
+	component, err := p.ExportComponent(ctx, ref, "embedded", store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := providerapi.ApplyTarget{Path: filepath.Join(tmp, "unused-target"), Workdir: tmp}
+	if err := p.Validate(ctx, component, store, target); err != nil {
+		t.Fatalf("valid embedded component: %v", err)
+	}
+
+	missingRevision := component
+	missingRevision.Embedded = &spec.Embedded{Revision: strings.Repeat("f", 40), Payloads: component.Embedded.Payloads}
+	if err := p.Validate(ctx, missingRevision, store, target); err == nil {
+		t.Fatal("bundle missing declared revision unexpectedly validated")
+	}
+
+	malformedState := component
+	payloads := make(map[string]spec.Payload, len(component.Embedded.Payloads)+1)
+	for role, payload := range component.Embedded.Payloads {
+		payloads[role] = payload
+	}
+	digest, size, err := store.PutBytes([]byte("not a tar archive"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	payloads["state"] = spec.Payload{MediaType: "application/vnd.loop.git-worktree-state.v1+tar", Digest: digest, Size: size}
+	malformedState.Embedded = &spec.Embedded{Revision: component.Embedded.Revision, Payloads: payloads}
+	if err := p.Validate(ctx, malformedState, store, target); err == nil {
+		t.Fatal("malformed staged state unexpectedly validated")
+	}
+
+	regularChild := target
+	regularChild.Children = []protocol.ChildComponent{{ID: "readme", Path: "README.md", Provider: GitContract, Revision: component.Embedded.Revision}}
+	if err := p.Validate(ctx, component, store, regularChild); err == nil {
+		t.Fatal("regular Git path unexpectedly validated as child boundary")
 	}
 }
 
@@ -383,7 +384,7 @@ func TestEmbeddedNestedSubmoduleRestoresWithoutOriginalRepositories(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	parentRef.Children = []protocol.ChildComponent{{ID: childComponent.ID, Path: "deps/child", Provider: "git", Contract: "v1", Revision: childComponent.Embedded.Revision}}
+	parentRef.Children = []protocol.ChildComponent{{ID: childComponent.ID, Path: "deps/child", Provider: GitContract, Revision: childComponent.Embedded.Revision}}
 	parentComponent, err := p.ExportComponent(ctx, parentRef, "embedded", store)
 	if err != nil {
 		t.Fatal(err)
@@ -397,18 +398,25 @@ func TestEmbeddedNestedSubmoduleRestoresWithoutOriginalRepositories(t *testing.T
 	}
 	target := filepath.Join(tmp, "restored")
 	children := parentRef.Children
-	if _, err := p.Restore(ctx, parentComponent, store, providerapi.MaterializeTarget{Path: target, Workdir: tmp, Children: children}); err != nil {
+	if _, err := p.Apply(ctx, parentComponent, store, providerapi.ApplyTarget{Path: target, Workdir: tmp, Children: children}); err != nil {
 		t.Fatal(err)
 	}
 	if active := strings.TrimSpace(gitText(t, target, "config", "--bool", "--get", "submodule.deps/child.active")); active != "true" {
 		t.Fatalf("restored parent submodule active config = %q", active)
 	}
-	if _, err := p.Restore(ctx, childComponent, store, providerapi.MaterializeTarget{Path: filepath.Join(target, "deps", "child"), Workdir: tmp}); err != nil {
+	if _, err := p.Apply(ctx, childComponent, store, providerapi.ApplyTarget{Path: filepath.Join(target, "deps", "child"), Workdir: tmp}); err != nil {
 		t.Fatal(err)
 	}
 	content, err := os.ReadFile(filepath.Join(target, "deps", "child", "child.txt"))
 	if err != nil || string(content) != "nested\n" {
 		t.Fatalf("restored nested content = %q, %v", content, err)
+	}
+	if _, err := p.Apply(ctx, parentComponent, store, providerapi.ApplyTarget{Path: target, Workdir: tmp, Children: children}); err != nil {
+		t.Fatalf("retry parent Apply: %v", err)
+	}
+	content, err = os.ReadFile(filepath.Join(target, "deps", "child", "child.txt"))
+	if err != nil || string(content) != "nested\n" {
+		t.Fatalf("retry parent Apply did not preserve child = %q, %v", content, err)
 	}
 	if status := strings.TrimSpace(gitText(t, target, "status", "--porcelain")); status != "" {
 		t.Fatalf("restored parent status = %q", status)
@@ -519,7 +527,7 @@ func TestSubmoduleRequiresRegisteredChildAtMatchingRevision(t *testing.T) {
 	commitAll(t, repo, "base")
 	revision := strings.TrimSpace(gitText(t, repo, "rev-parse", "HEAD"))
 	mustGit(t, repo, "update-index", "--add", "--cacheinfo", "160000,"+revision+",vendor/module")
-	ref := protocol.ResolvedRef{ID: "source", Path: "source", Provider: "git", Contract: "v1", PoolPath: repo, Materialized: repo}
+	ref := protocol.ResolvedRef{ID: "source", Path: "source", Provider: GitContract, PoolPath: repo, Materialized: repo}
 	p := New(t.TempDir())
 	if _, err := p.DiscoverChildren(ctx, ref); err == nil || !strings.Contains(err.Error(), "initialize Git submodule") {
 		t.Fatalf("unregistered submodule discovery error = %v", err)
@@ -527,7 +535,7 @@ func TestSubmoduleRequiresRegisteredChildAtMatchingRevision(t *testing.T) {
 	if _, err := p.ExportComponent(ctx, ref, "embedded", bundle.Store{Root: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "no nested child Component") {
 		t.Fatalf("unregistered submodule error = %v", err)
 	}
-	ref.Children = []protocol.ChildComponent{{ID: "module", Path: "vendor/module", Provider: "git", Contract: "v1", Revision: strings.Repeat("b", 40)}}
+	ref.Children = []protocol.ChildComponent{{ID: "module", Path: "vendor/module", Provider: GitContract, Revision: strings.Repeat("b", 40)}}
 	if _, err := p.ExportComponent(ctx, ref, "embedded", bundle.Store{Root: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "exports") {
 		t.Fatalf("mismatched child revision error = %v", err)
 	}
@@ -545,7 +553,7 @@ func TestEmbeddedRestorePreservesSafeSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	commitAll(t, repo, "safe symlink")
-	ref := protocol.ResolvedRef{ID: "source", Path: "source", Provider: "git", Contract: "v1", Source: repo, PoolPath: repo, Materialized: repo}
+	ref := protocol.ResolvedRef{ID: "source", Path: "source", Provider: GitContract, Source: repo, PoolPath: repo, Materialized: repo}
 	store := bundle.Store{Root: filepath.Join(tmp, "artifact")}
 	p := New(filepath.Join(tmp, "pool"))
 	component, err := p.ExportComponent(ctx, ref, "embedded", store)
@@ -553,7 +561,7 @@ func TestEmbeddedRestorePreservesSafeSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := filepath.Join(tmp, "restored")
-	if _, err := p.Restore(ctx, component, store, providerapi.MaterializeTarget{Path: target, Workdir: tmp}); err != nil {
+	if _, err := p.Apply(ctx, component, store, providerapi.ApplyTarget{Path: target, Workdir: tmp}); err != nil {
 		t.Fatal(err)
 	}
 	link, err := os.Readlink(filepath.Join(target, "link.txt"))
@@ -574,7 +582,7 @@ func TestEmbeddedRestoreSupportsSHA256Repository(t *testing.T) {
 		t.Fatal(err)
 	}
 	commitAll(t, repo, "sha256")
-	ref := protocol.ResolvedRef{ID: "source", Path: "source", Provider: "git", Contract: "v1", Source: repo, PoolPath: repo, Materialized: repo}
+	ref := protocol.ResolvedRef{ID: "source", Path: "source", Provider: GitContract, Source: repo, PoolPath: repo, Materialized: repo}
 	store := bundle.Store{Root: filepath.Join(tmp, "artifact")}
 	p := New(filepath.Join(tmp, "pool"))
 	component, err := p.ExportComponent(ctx, ref, "embedded", store)
@@ -584,7 +592,7 @@ func TestEmbeddedRestoreSupportsSHA256Repository(t *testing.T) {
 	if len(component.Embedded.Revision) != 64 {
 		t.Fatalf("SHA-256 revision length = %d", len(component.Embedded.Revision))
 	}
-	if _, err := p.Restore(ctx, component, store, providerapi.MaterializeTarget{Path: filepath.Join(tmp, "restored"), Workdir: tmp}); err != nil {
+	if _, err := p.Apply(ctx, component, store, providerapi.ApplyTarget{Path: filepath.Join(tmp, "restored"), Workdir: tmp}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -593,12 +601,11 @@ func TestRestoreRejectsCredentialedReferenceLocator(t *testing.T) {
 	component := spec.Component{
 		ID:           "source",
 		Path:         "source",
-		Provider:     "git",
-		Contract:     "v1",
+		Provider:     GitContract,
 		Distribution: "reference",
 		Reference:    &spec.Reference{Locator: "https://user:secret@example.invalid/repo.git", Revision: strings.Repeat("a", 40)},
 	}
-	if _, err := New(t.TempDir()).Restore(context.Background(), component, bundle.Store{Root: t.TempDir()}, providerapi.MaterializeTarget{Path: filepath.Join(t.TempDir(), "target")}); err == nil {
+	if _, err := New(t.TempDir()).Apply(context.Background(), component, bundle.Store{Root: t.TempDir()}, providerapi.ApplyTarget{Path: filepath.Join(t.TempDir(), "target")}); err == nil {
 		t.Fatal("credentialed reference locator unexpectedly restored")
 	}
 }
@@ -607,8 +614,7 @@ func TestRestoreRejectsUnknownEmbeddedPayloadRole(t *testing.T) {
 	component := spec.Component{
 		ID:           "source",
 		Path:         "source",
-		Provider:     "git",
-		Contract:     "v1",
+		Provider:     GitContract,
 		Distribution: "embedded",
 		Embedded: &spec.Embedded{
 			Revision: strings.Repeat("a", 40),
@@ -618,7 +624,7 @@ func TestRestoreRejectsUnknownEmbeddedPayloadRole(t *testing.T) {
 			},
 		},
 	}
-	if _, err := New(t.TempDir()).Restore(context.Background(), component, bundle.Store{Root: t.TempDir()}, providerapi.MaterializeTarget{Path: filepath.Join(t.TempDir(), "target")}); err == nil {
+	if _, err := New(t.TempDir()).Apply(context.Background(), component, bundle.Store{Root: t.TempDir()}, providerapi.ApplyTarget{Path: filepath.Join(t.TempDir(), "target")}); err == nil {
 		t.Fatal("unknown embedded payload role unexpectedly restored")
 	}
 }
@@ -632,7 +638,7 @@ func TestEmbeddedBundleContainsOnlyCurrentHead(t *testing.T) {
 	}
 	commitAll(t, repo, "main")
 	mustGit(t, repo, "branch", "private-history")
-	ref := protocol.ResolvedRef{ID: "source", Path: "source", Provider: "git", Contract: "v1", Source: repo, PoolPath: repo, Materialized: repo}
+	ref := protocol.ResolvedRef{ID: "source", Path: "source", Provider: GitContract, Source: repo, PoolPath: repo, Materialized: repo}
 	store := bundle.Store{Root: t.TempDir()}
 	component, err := New(t.TempDir()).ExportComponent(ctx, ref, "embedded", store)
 	if err != nil {
@@ -711,7 +717,7 @@ func TestEmbeddedRejectsNonPortableGitFeatures(t *testing.T) {
 			}
 			commitAll(t, repo, "base")
 			tt.setup(t, repo)
-			ref := protocol.ResolvedRef{ID: "source", Path: "source", Provider: "git", Contract: "v1", Source: repo, PoolPath: repo, Materialized: repo}
+			ref := protocol.ResolvedRef{ID: "source", Path: "source", Provider: GitContract, Source: repo, PoolPath: repo, Materialized: repo}
 			if _, err := New(t.TempDir()).ExportComponent(context.Background(), ref, "embedded", bundle.Store{Root: t.TempDir()}); err == nil {
 				t.Fatal("non-portable repository unexpectedly exported")
 			}
@@ -740,14 +746,14 @@ func TestRestoreRejectsFilterBeforeCheckout(t *testing.T) {
 		t.Fatal(err)
 	}
 	component := spec.Component{
-		ID: "source", Path: "source", Provider: "git", Contract: "v1", Distribution: "embedded",
+		ID: "source", Path: "source", Provider: GitContract, Distribution: "embedded",
 		Embedded: &spec.Embedded{Revision: revision, Payloads: map[string]spec.Payload{"base": {MediaType: "application/vnd.git.bundle", Digest: digest, Size: size}}},
 	}
 	marker := filepath.Join(tmp, "filter-executed")
 	t.Setenv("GIT_CONFIG_COUNT", "1")
 	t.Setenv("GIT_CONFIG_KEY_0", "filter.unsafe.smudge")
 	t.Setenv("GIT_CONFIG_VALUE_0", "sh -c 'touch "+marker+"; cat'")
-	if _, err := New(filepath.Join(tmp, "pool")).Restore(ctx, component, store, providerapi.MaterializeTarget{Path: filepath.Join(tmp, "restored"), Workdir: tmp}); err == nil {
+	if _, err := New(filepath.Join(tmp, "pool")).Apply(ctx, component, store, providerapi.ApplyTarget{Path: filepath.Join(tmp, "restored"), Workdir: tmp}); err == nil {
 		t.Fatal("filtered Artifact unexpectedly restored")
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
