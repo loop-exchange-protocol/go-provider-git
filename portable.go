@@ -421,6 +421,9 @@ func (p Provider) importReference(ctx context.Context, component spec.Component,
 	if strings.TrimSpace(head) != reference.Revision {
 		return protocol.ResolvedRef{}, fmt.Errorf("reference checkout did not materialize locked revision")
 	}
+	if err = initializeDeclaredSubmoduleConfigs(ctx, target, children); err != nil {
+		return protocol.ResolvedRef{}, err
+	}
 	return protocol.ResolvedRef{ID: component.ID, Description: component.Description, Path: component.Path, Provider: "git", Contract: component.Contract, Distribution: component.Distribution, Config: component.Config, Source: reference.Locator, Revision: reference.Revision, PoolPath: target, Materialized: target, Metadata: component.Metadata, Requires: component.Requires}, nil
 }
 
@@ -475,6 +478,9 @@ func (p Provider) importPortable(ctx context.Context, component spec.Component, 
 		}
 	}
 	if err := validatePortableRepository(ctx, target, in.Reference.Revision, allowLFSPointers, children, true); err != nil {
+		return protocol.ResolvedRef{}, err
+	}
+	if err := initializeDeclaredSubmoduleConfigs(ctx, target, children); err != nil {
 		return protocol.ResolvedRef{}, err
 	}
 	return protocol.ResolvedRef{ID: component.ID, Description: component.Description, Path: component.Path, Provider: "git", Contract: component.Contract, Distribution: component.Distribution, Config: component.Config, Revision: in.Reference.Revision, PoolPath: target, Materialized: target, Metadata: component.Metadata, Requires: component.Requires}, nil

@@ -89,7 +89,7 @@ func (p Provider) Plan(_ context.Context, ref protocol.ResolvedRef) (providerapi
 		actions = append(actions, "materialize tracked Git LFS pointer blobs without executing LFS filters")
 	}
 	if len(ref.Children) > 0 {
-		actions = append(actions, "validate nested child boundaries and leave their worktrees to the owning Providers")
+		actions = append(actions, "validate nested child boundaries, initialize parent submodule config without fetching, and leave child worktrees to their owning Providers")
 	}
 	return providerapi.Plan{Actions: actions, Requirements: ref.Requires}, nil
 }
@@ -158,7 +158,7 @@ func ensureInitializedChildRoot(ctx context.Context, root, path string) error {
 		return err
 	}
 	if initialized {
-		return nil
+		return initializeSubmoduleConfig(ctx, root, path)
 	}
 	if err := runGit(ctx, root,
 		"-c", "protocol.ext.allow=never",
@@ -174,6 +174,27 @@ func ensureInitializedChildRoot(ctx context.Context, root, path string) error {
 	}
 	if !initialized {
 		return fmt.Errorf("Git submodule %q was not initialized by Git", path)
+	}
+	return initializeSubmoduleConfig(ctx, root, path)
+}
+
+func initializeSubmoduleConfig(ctx context.Context, root, path string) error {
+	if err := runGit(ctx, root,
+		"-c", "protocol.ext.allow=never",
+		"-c", "protocol.file.allow=never",
+		"-c", "submodule.recurse=false",
+		"submodule", "init", "--", path,
+	); err != nil {
+		return fmt.Errorf("initialize Git submodule config %q: %w", path, err)
+	}
+	return nil
+}
+
+func initializeDeclaredSubmoduleConfigs(ctx context.Context, root string, children []protocol.ChildComponent) error {
+	for _, child := range children {
+		if err := initializeSubmoduleConfig(ctx, root, child.Path); err != nil {
+			return err
+		}
 	}
 	return nil
 }

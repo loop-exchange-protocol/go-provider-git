@@ -12,7 +12,7 @@ This is the official Go implementation of the Loop Exchange Protocol `git@v1` Pr
 - Resolve a branch, tag, or commit to an immutable revision
 - Materialize content with a detached worktree
 - Route `lxp add` to the Git index and report native Git status
-- Discover submodules from gitlinks; initialize a missing worktree at its gitlink-locked revision, route child paths to the child index, and synchronize the parent gitlink when selecting a child root
+- Discover submodules from gitlinks; initialize a missing worktree at its gitlink-locked revision; repair parent native config for an already restored child through idempotent `git submodule init` without fetching or checking out content; route child paths to the child index and synchronize the parent gitlink when selecting a child root
 - Fully support `reference`, `embedded`, and `mirrored` through the Production Profile and public CLI
 - Restore from a Git bundle limited to history reachable from the current `HEAD`, plus a staged patch, after the original remote is gone
 - Use a credential-free network locator and full commit ID for `reference`; try that reference first for `mirrored`, then restore an embedded fallback at the same revision
@@ -25,7 +25,7 @@ This is the official Go implementation of the Loop Exchange Protocol `git@v1` Pr
 - Make every Git child process inherit its Context, apply a five-minute default timeout when the caller has no deadline, and disable terminal, askpass, and Git Credential Manager interactive prompts
 - Enforce the same 256 MiB embedded staged-patch limit at Export and Import; an oversized Export fails before publishing an unrestorable Artifact
 
-The Provider does not recursively interpret arbitrary LXP markers inside its root. It interprets only native Git gitlinks and returns each child root to Core for registration. Automatic initialization checks out only the commit locked by the gitlink, proceeds one child at a time, never advances an initialized submodule to a newer remote revision, and rejects symlink or non-empty target collisions. It does not serialize local paths, extra branches/tags, or Git-untracked files as portable content. Artifacts remain trusted input; this implementation is not a sandbox for malicious repositories.
+The Provider does not recursively interpret arbitrary LXP markers inside its root. It interprets only native Git gitlinks and returns each child root to Core for registration. Automatic initialization checks out only the commit locked by the gitlink, proceeds one child at a time, and never advances an initialized submodule to a newer remote revision. Import initializes parent submodule config before restoring child content, and discovery repairs missing config for an existing child; neither implicitly fetches or checks out content. Symlink or non-empty target collisions fail. The Provider does not serialize local paths, extra branches/tags, or Git-untracked files as portable content. Artifacts remain trusted input; this implementation is not a sandbox for malicious repositories.
 
 ## Usage
 

@@ -400,6 +400,9 @@ func TestEmbeddedNestedSubmoduleRestoresWithoutOriginalRepositories(t *testing.T
 	if _, err := p.Restore(ctx, parentComponent, store, providerapi.MaterializeTarget{Path: target, Workdir: tmp, Children: children}); err != nil {
 		t.Fatal(err)
 	}
+	if active := strings.TrimSpace(gitText(t, target, "config", "--bool", "--get", "submodule.deps/child.active")); active != "true" {
+		t.Fatalf("restored parent submodule active config = %q", active)
+	}
 	if _, err := p.Restore(ctx, childComponent, store, providerapi.MaterializeTarget{Path: filepath.Join(target, "deps", "child"), Workdir: tmp}); err != nil {
 		t.Fatal(err)
 	}
@@ -409,6 +412,10 @@ func TestEmbeddedNestedSubmoduleRestoresWithoutOriginalRepositories(t *testing.T
 	}
 	if status := strings.TrimSpace(gitText(t, target, "status", "--porcelain")); status != "" {
 		t.Fatalf("restored parent status = %q", status)
+	}
+	submoduleStatus := gitText(t, target, "submodule", "status", "--", "deps/child")
+	if submoduleStatus == "" || submoduleStatus[0] != ' ' {
+		t.Fatalf("restored parent submodule status = %q", submoduleStatus)
 	}
 }
 
@@ -458,8 +465,12 @@ func TestDiscoverChildrenInitializesSubmoduleAtLockedRevision(t *testing.T) {
 	}
 	commitAll(t, childWorktree, "local child")
 	localRevision := strings.TrimSpace(gitText(t, childWorktree, "rev-parse", "HEAD"))
+	mustGit(t, clone, "config", "--remove-section", "submodule.deps/child")
 	if _, err := New(filepath.Join(tmp, "pool")).DiscoverChildren(ctx, protocol.ResolvedRef{Materialized: clone}); err != nil {
 		t.Fatal(err)
+	}
+	if active := strings.TrimSpace(gitText(t, clone, "config", "--bool", "--get", "submodule.deps/child.active")); active != "true" {
+		t.Fatalf("discovery did not repair parent submodule config: %q", active)
 	}
 	if revision := strings.TrimSpace(gitText(t, childWorktree, "rev-parse", "HEAD")); revision != localRevision {
 		t.Fatalf("discovery advanced initialized child from %s to %s", localRevision, revision)

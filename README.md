@@ -12,7 +12,7 @@
 - 解析 branch、tag 或 commit 为不可变 revision
 - 使用 detached worktree 物化内容
 - 将 `lxp add` 路由为 Git index 操作，并报告原生 Git status
-- 从 gitlink 发现 submodule；缺失 worktree 自动按 gitlink 锁定 revision 初始化，child path 路由到 child index，选择 child root 时同步父 gitlink
+- 从 gitlink 发现 submodule；缺失 worktree 自动按 gitlink 锁定 revision 初始化，已恢复 child 通过幂等 `git submodule init` 补齐父仓 native config，且不 fetch/checkout；child path 路由到 child index，选择 child root 时同步父 gitlink
 - Production Profile 与公开 CLI 完整支持 `reference`、`embedded` 与 `mirrored`
 - 使用只包含当前 `HEAD` 可达历史的 Git bundle 与已暂存 patch，删除原始 remote 后仍可恢复
 - `reference` 使用无内联凭据的网络 locator 与完整 commit ID；`mirrored` 先尝试 reference，失败后恢复相同 revision 的 embedded fallback
@@ -25,7 +25,7 @@
 - 所有 Git 子进程继承 Context；没有调用方 deadline 时默认 5 分钟 timeout，并禁用 terminal、askpass 与 Git Credential Manager 的交互 prompt
 - Embedded staged patch 在 Export 与 Import 两端统一限制为 256 MiB；超限 Export 直接失败，不会发布不可恢复 Artifact
 
-Provider 不递归解释仓库内的任意 LXP marker；只解释 Git 原生 gitlink 并把 child root 交回 Core 注册。自动初始化只 checkout gitlink 已锁定的 commit，按 child 逐层进行，不会把已初始化 submodule 更新到远端新 revision；symlink 或非空 target collision 会失败。它不把本机路径、额外 branch/tag 或 Git-untracked 内容作为可移植内容。Artifact 仍属于可信输入；本实现不构成恶意仓库的安全沙箱。
+Provider 不递归解释仓库内的任意 LXP marker；只解释 Git 原生 gitlink 并把 child root 交回 Core 注册。自动初始化只 checkout gitlink 已锁定的 commit，按 child 逐层进行，不会把已初始化 submodule 更新到远端新 revision；Import 在恢复 child content 前初始化父仓 submodule config，discovery 也会修复已存在 child 缺失的 config。两者都不隐式 fetch 或 checkout。Symlink 或非空 target collision 会失败。它不把本机路径、额外 branch/tag 或 Git-untracked 内容作为可移植内容。Artifact 仍属于可信输入；本实现不构成恶意仓库的安全沙箱。
 
 ## 使用
 
