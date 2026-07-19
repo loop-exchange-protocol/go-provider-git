@@ -2,6 +2,8 @@
 
 **English** | [中文主版本](README.md)
 
+[![CI](https://github.com/loop-exchange-protocol/go-provider-git/actions/workflows/ci.yml/badge.svg)](https://github.com/loop-exchange-protocol/go-provider-git/actions/workflows/ci.yml)
+
 This is the official Go implementation of the Loop Exchange Protocol `git@v1` Provider. Every Git repository is an independent Component whose index selects worktree changes for the next Artifact generation; `lxp add` initializes missing submodules and recursively registers them as nested Git Components.
 
 ## Capabilities
@@ -20,6 +22,8 @@ This is the official Go implementation of the Loop Exchange Protocol `git@v1` Pr
 - Exchange child locators, revisions, and payloads independently; parent bundles contain no child objects, and Export strictly validates selected gitlinks against child locked revisions
 - Reject shallow repositories, submodules that cannot be initialized safely or remain unregistered, gitlink-revision mismatch, cross-symlink nested roots, escaping symlinks, and every undeclared clean/smudge filter
 - Allow reference/mirrored to declare `lfs_mode: pointer`; restore materializes LFS pointer blobs without running LFS filters, and external LFS objects remain outside the fallback
+- Make every Git child process inherit its Context, apply a five-minute default timeout when the caller has no deadline, and disable terminal, askpass, and Git Credential Manager interactive prompts
+- Enforce the same 256 MiB embedded staged-patch limit at Export and Import; an oversized Export fails before publishing an unrestorable Artifact
 
 The Provider does not recursively interpret arbitrary LXP markers inside its root. It interprets only native Git gitlinks and returns each child root to Core for registration. Automatic initialization checks out only the commit locked by the gitlink, proceeds one child at a time, never advances an initialized submodule to a newer remote revision, and rejects symlink or non-empty target collisions. It does not serialize local paths, extra branches/tags, or Git-untracked files as portable content. Artifacts remain trusted input; this implementation is not a sandbox for malicious repositories.
 
@@ -32,7 +36,7 @@ p := gitprovider.New("/var/lib/lxp")
 registry.Register(p)
 ```
 
-`New` returns a value implementing the Go SDK `Provider`, `Adopter`, `Tracker`, `NestedDiscoverer`, and `BoundaryTracker` interfaces. The `git` executable is required at runtime.
+`New` returns a value implementing the Go SDK `Provider`, `Adopter`, `Tracker`, `NestedDiscoverer`, and `BoundaryTracker` interfaces. The `git` executable is required at runtime. Network authentication must already be available through a non-interactive credential helper or SSH agent; the Provider never opens a credential prompt.
 
 See the [Spring AI + MCP Harness](harness/spring-ai-mcp/README.en.md) for a four-Component journey using the real Spring AI, MCP Java SDK, and Spring Testing Skills repositories. The Harness directly uses the public `lxp` CLI to test online reference restore, offline reference failure, and offline mirrored fallback.
 

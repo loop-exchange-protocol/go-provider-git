@@ -638,6 +638,27 @@ func TestEmbeddedBundleContainsOnlyCurrentHead(t *testing.T) {
 	}
 }
 
+func TestEmbeddedExportRejectsPatchLargerThanImportLimit(t *testing.T) {
+	repo := filepath.Join(t.TempDir(), "repo")
+	mustGit(t, "", "init", "-b", "main", repo)
+	path := filepath.Join(repo, "selected.txt")
+	if err := os.WriteFile(path, []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, repo, "base")
+	if err := os.WriteFile(path, []byte(strings.Repeat("selected\n", 64)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repo, "add", "selected.txt")
+	out := filepath.Join(t.TempDir(), "state.tar")
+	if _, err := writeGitStateWithLimit(context.Background(), repo, out, 64); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("oversized staged patch error = %v", err)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("oversized state payload was left behind: %v", err)
+	}
+}
+
 func TestEmbeddedRejectsNonPortableGitFeatures(t *testing.T) {
 	tests := []struct {
 		name  string

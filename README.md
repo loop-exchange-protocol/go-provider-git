@@ -2,6 +2,8 @@
 
 [English](README.en.md) | **中文主版本**
 
+[![CI](https://github.com/loop-exchange-protocol/go-provider-git/actions/workflows/ci.yml/badge.svg)](https://github.com/loop-exchange-protocol/go-provider-git/actions/workflows/ci.yml)
+
 这是 Loop Exchange Protocol 的官方 Go `git@v1` Provider 实现。每个 Git 仓库是独立 Component，由 Git index 决定哪些工作区变更进入下一代 Artifact；`lxp add` 自动初始化缺失 submodule，并递归注册为嵌套 Git Component。
 
 ## 能力
@@ -20,6 +22,8 @@
 - 子仓库独立交换 locator/revision/payload；父 bundle 不包含 child objects，Export 强校验 selected gitlink 与 child locked revision
 - 拒绝 shallow repository、无法安全初始化或未注册的 submodule、gitlink revision mismatch、cross-symlink nested root、escaping symlink 与任意未声明的 clean/smudge filter
 - Reference/mirrored 可显式声明 `lfs_mode: pointer`；恢复只产生 LFS pointer blob 且不执行 LFS filter，外部 LFS object 不属于 fallback
+- 所有 Git 子进程继承 Context；没有调用方 deadline 时默认 5 分钟 timeout，并禁用 terminal、askpass 与 Git Credential Manager 的交互 prompt
+- Embedded staged patch 在 Export 与 Import 两端统一限制为 256 MiB；超限 Export 直接失败，不会发布不可恢复 Artifact
 
 Provider 不递归解释仓库内的任意 LXP marker；只解释 Git 原生 gitlink 并把 child root 交回 Core 注册。自动初始化只 checkout gitlink 已锁定的 commit，按 child 逐层进行，不会把已初始化 submodule 更新到远端新 revision；symlink 或非空 target collision 会失败。它不把本机路径、额外 branch/tag 或 Git-untracked 内容作为可移植内容。Artifact 仍属于可信输入；本实现不构成恶意仓库的安全沙箱。
 
@@ -32,7 +36,7 @@ p := gitprovider.New("/var/lib/lxp")
 registry.Register(p)
 ```
 
-`New` 返回实现 Go SDK `Provider`、`Adopter`、`Tracker`、`NestedDiscoverer` 与 `BoundaryTracker` 接口的值。运行时需要 `git` 可执行文件。
+`New` 返回实现 Go SDK `Provider`、`Adopter`、`Tracker`、`NestedDiscoverer` 与 `BoundaryTracker` 接口的值。运行时需要 `git` 可执行文件。网络认证必须预先通过非交互 credential helper 或 SSH agent 提供；Provider 不会弹出 credential prompt。
 
 真实 Spring AI、MCP Java SDK 与 Spring Testing Skills 的四 Component 旅程见 [Spring AI + MCP Harness](harness/spring-ai-mcp/README.md)。Harness 直接通过公开 `lxp` CLI 测试 reference 在线恢复、reference 离线失败和 mirrored 离线 fallback。
 

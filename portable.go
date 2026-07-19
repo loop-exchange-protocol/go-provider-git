@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -23,6 +22,8 @@ type portableGit struct {
 	Base      spec.Payload
 	State     *spec.Payload
 }
+
+const maxGitStatePatchSize = int64(256 << 20)
 
 func componentFor(ref protocol.ResolvedRef, distribution string) spec.Component {
 	return spec.Component{ID: ref.ID, Description: ref.Description, Path: ref.Path, Provider: "git", Contract: "v1", Config: ref.Config, Distribution: distribution, Requires: ref.Requires, Metadata: ref.Metadata}
@@ -364,9 +365,15 @@ func verifyReachableRevision(ctx context.Context, repository, locator, revision 
 		if _, err := gitOutput(ctx, repository, "cat-file", "-e", fields[0]+"^{commit}"); err != nil {
 			continue
 		}
-		cmd := exec.CommandContext(ctx, "git", "merge-base", "--is-ancestor", revision, fields[0]+"^{commit}")
-		cmd.Dir = repository
-		if err := cmd.Run(); err == nil {
+		args := []string{"merge-base", "--is-ancestor", revision, fields[0] + "^{commit}"}
+		cmd, commandCtx, cancel := newGitCommand(ctx, repository, args...)
+		err := cmd.Run()
+		commandErr := commandCtx.Err()
+		cancel()
+		if commandErr != nil {
+			return gitCommandError(commandCtx, args, err, "")
+		}
+		if err == nil {
 			return nil
 		}
 	}
@@ -474,29 +481,93 @@ func (p Provider) importPortable(ctx context.Context, component spec.Component, 
 }
 
 func writeGitState(ctx context.Context, root, outPath string) (bool, error) {
-	diff, err := gitOutput(ctx, root, "diff", "--binary", "--cached", "HEAD")
+	return writeGitStateWithLimit(ctx, root, outPath, maxGitStatePatchSize)
+}
+
+type sizeLimitedWriter struct {
+	dst      io.Writer
+	limit    int64
+	written  int64
+	exceeded bool
+}
+
+func (w *sizeLimitedWriter) Write(p []byte) (int, error) {
+	original := len(p)
+	remaining := w.limit - w.written
+	if remaining <= 0 {
+		w.exceeded = w.exceeded || original > 0
+		return original, nil
+	}
+	if int64(len(p)) > remaining {
+		p = p[:remaining]
+		w.exceeded = true
+	}
+	n, err := w.dst.Write(p)
+	w.written += int64(n)
+	if err != nil {
+		return n, err
+	}
+	return original, nil
+}
+
+func writeGitStateWithLimit(ctx context.Context, root, outPath string, limit int64) (hasState bool, err error) {
+	if limit < 0 {
+		return false, fmt.Errorf("Git staged patch limit must not be negative")
+	}
+	diffPath := outPath + ".patch"
+	diff, err := os.OpenFile(diffPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return false, err
 	}
-	if len(diff) == 0 {
+	defer os.Remove(diffPath)
+	writer := &sizeLimitedWriter{dst: diff, limit: limit}
+	args := []string{"diff", "--binary", "--cached", "HEAD"}
+	cmd, commandCtx, cancel := newGitCommand(ctx, root, args...)
+	defer cancel()
+	output := &boundedOutput{limit: maxGitDiagnosticBytes}
+	cmd.Stdout, cmd.Stderr = writer, output
+	commandErr := cmd.Run()
+	closeErr := diff.Close()
+	if commandErr != nil {
+		return false, gitCommandError(commandCtx, args, commandErr, output.String())
+	}
+	if closeErr != nil {
+		return false, closeErr
+	}
+	if writer.exceeded {
+		return false, fmt.Errorf("Git staged patch exceeds the %d MiB import limit", maxGitStatePatchSize>>20)
+	}
+	if writer.written == 0 {
 		return false, nil
 	}
-	out, err := os.Create(outPath)
+	in, err := os.Open(diffPath)
 	if err != nil {
 		return false, err
 	}
-	tw := tar.NewWriter(out)
-	if len(diff) > 0 {
-		if err := writeTarBytes(tw, "diff.patch", []byte(diff), 0o600); err != nil {
-			out.Close()
-			return false, err
-		}
-	}
-	if err := tw.Close(); err != nil {
-		out.Close()
+	defer in.Close()
+	out, err := os.OpenFile(outPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
 		return false, err
 	}
-	return true, out.Close()
+	defer func() {
+		if err != nil {
+			_ = os.Remove(outPath)
+		}
+	}()
+	tw := tar.NewWriter(out)
+	if err = tw.WriteHeader(&tar.Header{Name: "diff.patch", Mode: 0o600, Size: writer.written, Typeflag: tar.TypeReg}); err == nil {
+		_, err = io.Copy(tw, in)
+	}
+	if closeTarErr := tw.Close(); err == nil {
+		err = closeTarErr
+	}
+	if closeOutErr := out.Close(); err == nil {
+		err = closeOutErr
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func restoreGitState(ctx context.Context, root string, payload spec.Payload, store bundle.Store) error {
@@ -516,7 +587,7 @@ func restoreGitState(ctx context.Context, root string, payload spec.Payload, sto
 			return err
 		}
 		if h.Name == "diff.patch" {
-			if seenPatch || h.Typeflag != tar.TypeReg || h.Size < 0 || h.Size > 256<<20 {
+			if seenPatch || h.Typeflag != tar.TypeReg || h.Size < 0 || h.Size > maxGitStatePatchSize {
 				return fmt.Errorf("invalid git patch entry")
 			}
 			seenPatch = true
@@ -774,30 +845,16 @@ func validateGitEntries(ctx context.Context, root, source string, children []pro
 	return nil
 }
 
-func gitOutputInput(ctx context.Context, dir string, input io.Reader, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Dir, cmd.Stdin = dir, input
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("git %s: %w\n%s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
-	}
-	return string(out), nil
-}
-
 func execGitApply(ctx context.Context, root string, patch io.Reader) error {
-	cmd := exec.CommandContext(ctx, "git", "apply", "--binary", "--index", "-")
+	args := []string{"apply", "--binary", "--index", "-"}
+	cmd, commandCtx, cancel := newGitCommand(ctx, root, args...)
+	defer cancel()
 	cmd.Dir, cmd.Stdin = root, patch
-	out, err := cmd.CombinedOutput()
+	output := &boundedOutput{limit: maxGitDiagnosticBytes}
+	cmd.Stdout, cmd.Stderr = output, output
+	err := cmd.Run()
 	if err != nil {
-		return fmt.Errorf("git apply: %w\n%s", err, strings.TrimSpace(string(out)))
+		return gitCommandError(commandCtx, args, err, output.String())
 	}
 	return nil
-}
-
-func writeTarBytes(tw *tar.Writer, name string, data []byte, mode int64) error {
-	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: mode, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
-		return err
-	}
-	_, err := tw.Write(data)
-	return err
 }

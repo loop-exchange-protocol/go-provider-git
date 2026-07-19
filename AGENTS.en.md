@@ -11,6 +11,8 @@ Preserve these invariants when changing behavior:
 - An embedded Artifact remains restorable after its original remote is deleted and preserves Git index selection.
 - The Production Profile supports reference, embedded, and mirrored. During `lxp add`, every missing submodule is initialized at its gitlink-locked revision and recursively registered as an independent nested Component, but an initialized submodule is never advanced to a newer remote revision. Parent bundles carry no child objects, Export verifies gitlink/child revision, failed safe initialization and unregistered submodules fail, and only declared LFS pointer mode may accept a filter attribute.
 - Never execute Provider code carried by an Artifact or record secrets.
+- Every Git child process inherits the caller Context and uses a finite default timeout when no deadline exists. Terminal/askpass credential prompts are disabled and diagnostic output is bounded.
+- Embedded staged-patch Export and Import share the same 256 MiB limit; the Provider cannot produce an Artifact it cannot restore.
 
 Run before committing:
 
