@@ -144,7 +144,7 @@ func (p Provider) DiscoverChildren(ctx context.Context, ref protocol.ResolvedRef
 		if fields[2] != "0" {
 			return nil, fmt.Errorf("Git submodule %q has an unresolved index stage", path)
 		}
-		if err := validateInitializedChildRoot(ref.Materialized, path); err != nil {
+		if err := ensureInitializedChildRoot(ctx, ref.Materialized, path); err != nil {
 			return nil, err
 		}
 		children = append(children, path)
@@ -153,27 +153,69 @@ func (p Provider) DiscoverChildren(ctx context.Context, ref protocol.ResolvedRef
 	return children, nil
 }
 
-func validateInitializedChildRoot(root, path string) error {
+func ensureInitializedChildRoot(ctx context.Context, root, path string) error {
+	initialized, err := inspectChildRoot(root, path)
+	if err != nil {
+		return err
+	}
+	if initialized {
+		return nil
+	}
+	if err := runGit(ctx, root,
+		"-c", "protocol.ext.allow=never",
+		"-c", "protocol.file.allow=never",
+		"-c", "submodule.recurse=false",
+		"submodule", "update", "--init", "--checkout", "--", path,
+	); err != nil {
+		return fmt.Errorf("initialize Git submodule %q: %w", path, err)
+	}
+	initialized, err = inspectChildRoot(root, path)
+	if err != nil {
+		return err
+	}
+	if !initialized {
+		return fmt.Errorf("Git submodule %q was not initialized by Git", path)
+	}
+	return nil
+}
+
+func inspectChildRoot(root, path string) (bool, error) {
 	clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(path)))
 	if clean != path || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.Contains(path, "\\") {
-		return fmt.Errorf("Git submodule has unsafe path %q", path)
+		return false, fmt.Errorf("Git submodule has unsafe path %q", path)
 	}
 	current := root
 	for _, part := range strings.Split(path, "/") {
 		current = filepath.Join(current, part)
 		info, err := os.Lstat(current)
+		if os.IsNotExist(err) {
+			return false, nil
+		}
 		if err != nil {
-			return fmt.Errorf("Git submodule %q is not initialized; initialize it before lxp add", path)
+			return false, fmt.Errorf("inspect Git submodule %q: %w", path, err)
 		}
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return fmt.Errorf("Git submodule %q does not have a safe directory root", path)
+			return false, fmt.Errorf("Git submodule %q does not have a safe directory root", path)
 		}
 	}
 	gitDir, err := os.Lstat(filepath.Join(current, ".git"))
-	if err != nil || gitDir.Mode()&os.ModeSymlink != 0 || (!gitDir.IsDir() && !gitDir.Mode().IsRegular()) {
-		return fmt.Errorf("Git submodule %q is not initialized; initialize it before lxp add", path)
+	if err == nil {
+		if gitDir.Mode()&os.ModeSymlink != 0 || (!gitDir.IsDir() && !gitDir.Mode().IsRegular()) {
+			return false, fmt.Errorf("Git submodule %q has an unsafe .git entry", path)
+		}
+		return true, nil
 	}
-	return nil
+	if !os.IsNotExist(err) {
+		return false, fmt.Errorf("inspect Git submodule %q: %w", path, err)
+	}
+	entries, err := os.ReadDir(current)
+	if err != nil {
+		return false, fmt.Errorf("inspect Git submodule %q: %w", path, err)
+	}
+	if len(entries) > 0 {
+		return false, fmt.Errorf("Git submodule %q is not initialized and its target is not empty", path)
+	}
+	return false, nil
 }
 
 func (p Provider) TrackChild(ctx context.Context, parent, child protocol.ResolvedRef) error {

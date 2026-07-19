@@ -412,6 +412,92 @@ func TestEmbeddedNestedSubmoduleRestoresWithoutOriginalRepositories(t *testing.T
 	}
 }
 
+func TestDiscoverChildrenInitializesSubmoduleAtLockedRevision(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	childUpstream := filepath.Join(tmp, "child-upstream")
+	mustGit(t, "", "init", "-b", "main", childUpstream)
+	if err := os.WriteFile(filepath.Join(childUpstream, "child.txt"), []byte("child\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, childUpstream, "child")
+	childRevision := strings.TrimSpace(gitText(t, childUpstream, "rev-parse", "HEAD"))
+	childRemote, stopChild := serveGitRepository(t, childUpstream)
+	defer stopChild()
+
+	parentUpstream := filepath.Join(tmp, "parent-upstream")
+	mustGit(t, "", "init", "-b", "main", parentUpstream)
+	if err := os.WriteFile(filepath.Join(parentUpstream, "README.md"), []byte("parent\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, parentUpstream, "parent")
+	mustGit(t, parentUpstream, "submodule", "add", childRemote, "deps/child")
+	commitAll(t, parentUpstream, "submodule")
+	parentRemote, stopParent := serveGitRepository(t, parentUpstream)
+	defer stopParent()
+
+	clone := filepath.Join(tmp, "clone")
+	mustGit(t, "", "clone", parentRemote, clone)
+	gitDir := filepath.Join(clone, "deps", "child", ".git")
+	if _, err := os.Stat(gitDir); !os.IsNotExist(err) {
+		t.Fatalf("submodule unexpectedly initialized before discovery: %v", err)
+	}
+	children, err := New(filepath.Join(tmp, "pool")).DiscoverChildren(ctx, protocol.ResolvedRef{Materialized: clone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(children) != 1 || children[0] != "deps/child" {
+		t.Fatalf("discovered children = %#v", children)
+	}
+	if revision := strings.TrimSpace(gitText(t, filepath.Join(clone, "deps", "child"), "rev-parse", "HEAD")); revision != childRevision {
+		t.Fatalf("initialized revision = %s, want %s", revision, childRevision)
+	}
+	childWorktree := filepath.Join(clone, "deps", "child")
+	if err := os.WriteFile(filepath.Join(childWorktree, "child.txt"), []byte("local child\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, childWorktree, "local child")
+	localRevision := strings.TrimSpace(gitText(t, childWorktree, "rev-parse", "HEAD"))
+	if _, err := New(filepath.Join(tmp, "pool")).DiscoverChildren(ctx, protocol.ResolvedRef{Materialized: clone}); err != nil {
+		t.Fatal(err)
+	}
+	if revision := strings.TrimSpace(gitText(t, childWorktree, "rev-parse", "HEAD")); revision != localRevision {
+		t.Fatalf("discovery advanced initialized child from %s to %s", localRevision, revision)
+	}
+}
+
+func TestInspectChildRootRejectsUnsafeInitializationTarget(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		setup func(*testing.T, string)
+	}{
+		{name: "non-empty", setup: func(t *testing.T, target string) {
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(target, "unowned.txt"), []byte("keep\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "symlink", setup: func(t *testing.T, target string) {
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(t.TempDir(), target); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			tt.setup(t, filepath.Join(root, "deps", "child"))
+			if _, err := inspectChildRoot(root, "deps/child"); err == nil {
+				t.Fatal("unsafe initialization target unexpectedly accepted")
+			}
+		})
+	}
+}
+
 func TestSubmoduleRequiresRegisteredChildAtMatchingRevision(t *testing.T) {
 	ctx := context.Background()
 	repo := filepath.Join(t.TempDir(), "repo")
@@ -424,8 +510,8 @@ func TestSubmoduleRequiresRegisteredChildAtMatchingRevision(t *testing.T) {
 	mustGit(t, repo, "update-index", "--add", "--cacheinfo", "160000,"+revision+",vendor/module")
 	ref := protocol.ResolvedRef{ID: "source", Path: "source", Provider: "git", Contract: "v1", PoolPath: repo, Materialized: repo}
 	p := New(t.TempDir())
-	if _, err := p.DiscoverChildren(ctx, ref); err == nil || !strings.Contains(err.Error(), "not initialized") {
-		t.Fatalf("uninitialized submodule discovery error = %v", err)
+	if _, err := p.DiscoverChildren(ctx, ref); err == nil || !strings.Contains(err.Error(), "initialize Git submodule") {
+		t.Fatalf("unregistered submodule discovery error = %v", err)
 	}
 	if _, err := p.ExportComponent(ctx, ref, "embedded", bundle.Store{Root: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "no nested child Component") {
 		t.Fatalf("unregistered submodule error = %v", err)

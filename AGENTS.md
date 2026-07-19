@@ -9,7 +9,7 @@
 - Git revision 在导出前固定为不可变 commit。
 - `Add` 只使用 Git index 选择语义。
 - embedded Artifact 删除原 remote 后仍可恢复，并保留 Git index selection。
-- Production Profile 支持 reference、embedded 与 mirrored；已初始化 submodule 是独立嵌套 Component，父 bundle 不携带 child objects，Export 必须验证 gitlink/child revision。未初始化/未注册 submodule 与逃逸 symlink 失败，只有声明的 LFS pointer 模式可接受 filter attribute。
+- Production Profile 支持 reference、embedded 与 mirrored；`lxp add` 按 gitlink 锁定 revision 自动初始化缺失 submodule，并递归注册为独立嵌套 Component，但不得更新已初始化 submodule 到远端新 revision。父 bundle 不携带 child objects，Export 必须验证 gitlink/child revision；无法安全初始化、未注册 submodule 与逃逸 symlink 失败，只有声明的 LFS pointer 模式可接受 filter attribute。
 - 不执行 Artifact 携带的 Provider 代码，不记录 secret。
 
 提交前运行：

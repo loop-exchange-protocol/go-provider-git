@@ -2,7 +2,7 @@
 
 [English](README.en.md) | **中文主版本**
 
-这是 Loop Exchange Protocol 的官方 Go `git@v1` Provider 实现。每个 Git 仓库是独立 Component，由 Git index 决定哪些工作区变更进入下一代 Artifact；已初始化 submodule 递归注册为嵌套 Git Component。
+这是 Loop Exchange Protocol 的官方 Go `git@v1` Provider 实现。每个 Git 仓库是独立 Component，由 Git index 决定哪些工作区变更进入下一代 Artifact；`lxp add` 自动初始化缺失 submodule，并递归注册为嵌套 Git Component。
 
 ## 能力
 
@@ -10,7 +10,7 @@
 - 解析 branch、tag 或 commit 为不可变 revision
 - 使用 detached worktree 物化内容
 - 将 `lxp add` 路由为 Git index 操作，并报告原生 Git status
-- 从 gitlink 发现已初始化 submodule；child path 路由到 child index，选择 child root 时同步父 gitlink
+- 从 gitlink 发现 submodule；缺失 worktree 自动按 gitlink 锁定 revision 初始化，child path 路由到 child index，选择 child root 时同步父 gitlink
 - Production Profile 与公开 CLI 完整支持 `reference`、`embedded` 与 `mirrored`
 - 使用只包含当前 `HEAD` 可达历史的 Git bundle 与已暂存 patch，删除原始 remote 后仍可恢复
 - `reference` 使用无内联凭据的网络 locator 与完整 commit ID；`mirrored` 先尝试 reference，失败后恢复相同 revision 的 embedded fallback
@@ -18,10 +18,10 @@
 - Import 后恢复 Git index selection，而不是把已选择状态降级成 unstaged changes
 - 在 checkout 前验证 bundle、tree、index 与 attributes，并移除临时 Artifact remote
 - 子仓库独立交换 locator/revision/payload；父 bundle 不包含 child objects，Export 强校验 selected gitlink 与 child locked revision
-- 拒绝 shallow repository、未初始化/未注册 submodule、gitlink revision mismatch、cross-symlink nested root、escaping symlink 与任意未声明的 clean/smudge filter
+- 拒绝 shallow repository、无法安全初始化或未注册的 submodule、gitlink revision mismatch、cross-symlink nested root、escaping symlink 与任意未声明的 clean/smudge filter
 - Reference/mirrored 可显式声明 `lfs_mode: pointer`；恢复只产生 LFS pointer blob 且不执行 LFS filter，外部 LFS object 不属于 fallback
 
-Provider 不递归解释仓库内的任意 LXP marker；只解释 Git 原生 gitlink 并把 child root 交回 Core 注册。它不把本机路径、额外 branch/tag 或 Git-untracked 内容作为可移植内容。Artifact 仍属于可信输入；本实现不构成恶意仓库的安全沙箱。
+Provider 不递归解释仓库内的任意 LXP marker；只解释 Git 原生 gitlink 并把 child root 交回 Core 注册。自动初始化只 checkout gitlink 已锁定的 commit，按 child 逐层进行，不会把已初始化 submodule 更新到远端新 revision；symlink 或非空 target collision 会失败。它不把本机路径、额外 branch/tag 或 Git-untracked 内容作为可移植内容。Artifact 仍属于可信输入；本实现不构成恶意仓库的安全沙箱。
 
 ## 使用
 
@@ -36,7 +36,7 @@ registry.Register(p)
 
 真实 Spring AI、MCP Java SDK 与 Spring Testing Skills 的四 Component 旅程见 [Spring AI + MCP Harness](harness/spring-ai-mcp/README.md)。Harness 直接通过公开 `lxp` CLI 测试 reference 在线恢复、reference 离线失败和 mirrored 离线 fallback。
 
-CLI 集成测试另用 parent/child/grandchild 三个真实 Git remote 覆盖递归 submodule 的 reference、embedded、mirrored、offline fallback、child commit 与父 gitlink staged selection。
+CLI 集成测试另用 parent/child/grandchild 三个真实 Git remote 覆盖从普通 parent clone 自动初始化递归 submodule，以及 reference、embedded、mirrored、offline fallback、child commit 与父 gitlink staged selection。
 
 ## 开发
 

@@ -9,7 +9,7 @@ Preserve these invariants when changing behavior:
 - Resolve Git revisions to immutable commits before export.
 - Use only Git index semantics for `Add` selection.
 - An embedded Artifact remains restorable after its original remote is deleted and preserves Git index selection.
-- The Production Profile supports reference, embedded, and mirrored. Every initialized submodule is an independent nested Component; parent bundles carry no child objects and Export verifies gitlink/child revision. Uninitialized/unregistered submodules and escaping symlinks fail, and only declared LFS pointer mode may accept a filter attribute.
+- The Production Profile supports reference, embedded, and mirrored. During `lxp add`, every missing submodule is initialized at its gitlink-locked revision and recursively registered as an independent nested Component, but an initialized submodule is never advanced to a newer remote revision. Parent bundles carry no child objects, Export verifies gitlink/child revision, failed safe initialization and unregistered submodules fail, and only declared LFS pointer mode may accept a filter attribute.
 - Never execute Provider code carried by an Artifact or record secrets.
 
 Run before committing:
