@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/loop-exchange-protocol/provider-git/actions/workflows/ci.yml/badge.svg)](https://github.com/loop-exchange-protocol/provider-git/actions/workflows/ci.yml)
 
-这是 Loop Exchange Protocol 全局 contract `loop.exchange:git:v1` 的官方实现，当前使用 Go；其 implementation package 坐标为 `loop.exchange:provider-git:0.1.0-alpha.3`。每个 Git 仓库是独立 Component，由 Git index 决定哪些工作区变更进入下一代 Artifact；`lxp add` 自动初始化缺失 submodule，并递归注册为嵌套 Git Component。
+这是 Loop Exchange Protocol 全局 contract `loop.exchange:git:v1` 的官方实现，当前使用 Go；其 implementation package 坐标为 `loop.exchange:provider-git:0.1.0-alpha.4`。每个 Git 仓库是独立 Component，由 Git index 决定哪些工作区变更进入下一代 Artifact；`lxp add` 自动初始化缺失 submodule，并递归注册为嵌套 Git Component。
 
 ## 能力
 
@@ -38,6 +38,24 @@ registry.Register(p)
 
 `New` 返回实现 `lxp` 参考实现中 `Provider`、`Adopter`、`Tracker`、`NestedDiscoverer` 与 `BoundaryTracker` 接口的值。运行时需要 `git` 可执行文件。网络认证必须预先通过非交互 credential helper 或 SSH agent 提供；Provider 不会弹出 credential prompt。
 
+同一实现也可作为 language-neutral Helper 独立运行：
+
+```bash
+go install ./cmd/lxp-provider-git
+```
+
+```yaml
+implementation:
+  source: helper
+  package:
+    namespace: loop.exchange
+    name: provider-git
+    version: 0.1.0-alpha.4
+  command: [lxp-provider-git]
+```
+
+Helper 以 stdin/stdout NDJSON 精确握手，逐 request 继承 deadline，并在 Engine 命令结束时退出；它和 builtin 路径执行相同 Provider 代码。Artifact 不携带 executable、command 或安装授权。OCI Extension Package 由 EngineConfig 在本地显式 trust policy 下解析，不改变 Git contract。
+
 真实 Spring AI、MCP Java SDK 与 Spring Testing Skills 的四 Component 旅程见 [Spring AI + MCP Harness](harness/spring-ai-mcp/README.md)。Harness 直接通过公开 `lxp` CLI 测试 reference 在线恢复、reference 离线失败和 mirrored 离线 fallback。
 
 CLI 集成测试另用 parent/child/grandchild 三个真实 Git remote 覆盖从普通 parent clone 自动初始化递归 submodule，以及 reference、embedded、mirrored、offline fallback、child commit 与父 gitlink staged selection。
@@ -47,6 +65,7 @@ CLI 集成测试另用 parent/child/grandchild 三个真实 Git remote 覆盖从
 ```bash
 go test -race ./...
 go vet ./...
+go build ./cmd/lxp-provider-git
 ```
 
 本仓库源自协议孵化仓库；迁移依据见 [PROVENANCE.yaml](PROVENANCE.yaml)。协议和 wire format 位于 [loop-exchange-protocol](https://github.com/loop-exchange-protocol/loop-exchange-protocol)。

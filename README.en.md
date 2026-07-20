@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/loop-exchange-protocol/provider-git/actions/workflows/ci.yml/badge.svg)](https://github.com/loop-exchange-protocol/provider-git/actions/workflows/ci.yml)
 
-This is the official implementation of the Loop Exchange Protocol global contract `loop.exchange:git:v1`, currently written in Go, with implementation-package coordinate `loop.exchange:provider-git:0.1.0-alpha.3`. Every Git repository is an independent Component whose index selects worktree changes for the next Artifact generation; `lxp add` initializes missing submodules and recursively registers them as nested Git Components.
+This is the official implementation of the Loop Exchange Protocol global contract `loop.exchange:git:v1`, currently written in Go, with implementation-package coordinate `loop.exchange:provider-git:0.1.0-alpha.4`. Every Git repository is an independent Component whose index selects worktree changes for the next Artifact generation; `lxp add` initializes missing submodules and recursively registers them as nested Git Components.
 
 ## Capabilities
 
@@ -38,6 +38,24 @@ registry.Register(p)
 
 `New` returns a value implementing the `Provider`, `Adopter`, `Tracker`, `NestedDiscoverer`, and `BoundaryTracker` interfaces from the `lxp` reference implementation. The `git` executable is required at runtime. Network authentication must already be available through a non-interactive credential helper or SSH agent; the Provider never opens a credential prompt.
 
+The same implementation also runs as an independent language-neutral Helper:
+
+```bash
+go install ./cmd/lxp-provider-git
+```
+
+```yaml
+implementation:
+  source: helper
+  package:
+    namespace: loop.exchange
+    name: provider-git
+    version: 0.1.0-alpha.4
+  command: [lxp-provider-git]
+```
+
+The Helper performs an exact NDJSON handshake over stdin/stdout, inherits each request deadline, and exits when the Engine command ends. It executes the same Provider code as the builtin path. An Artifact carries no executable, command, or installation authority. OCI Extension Package resolution remains local EngineConfig trust policy and does not change the Git contract.
+
 See the [Spring AI + MCP Harness](harness/spring-ai-mcp/README.en.md) for a four-Component journey using the real Spring AI, MCP Java SDK, and Spring Testing Skills repositories. The Harness directly uses the public `lxp` CLI to test online reference restore, offline reference failure, and offline mirrored fallback.
 
 A separate CLI integration test uses parent, child, and grandchild Git remotes to cover automatic recursive submodule initialization from a plain parent clone, reference, embedded, mirrored, offline fallback, a child commit, and staged parent-gitlink selection.
@@ -47,6 +65,7 @@ A separate CLI integration test uses parent, child, and grandchild Git remotes t
 ```bash
 go test -race ./...
 go vet ./...
+go build ./cmd/lxp-provider-git
 ```
 
 This repository was extracted from the protocol incubation repository; see [PROVENANCE.yaml](PROVENANCE.yaml). The protocol and wire format live in [loop-exchange-protocol](https://github.com/loop-exchange-protocol/loop-exchange-protocol).

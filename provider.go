@@ -15,7 +15,7 @@ import (
 )
 
 var GitContract = spec.Contract{Namespace: "loop.exchange", Name: "git", Version: "v1"}
-var GitImplementation = spec.Contract{Namespace: "loop.exchange", Name: "provider-git", Version: "0.1.0-alpha.3"}
+var GitImplementation = spec.Contract{Namespace: "loop.exchange", Name: "provider-git", Version: "0.1.0-alpha.4"}
 
 // Provider implements the LXP Git Provider contract using the Git CLI.
 type Provider struct {
